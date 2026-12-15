@@ -3,7 +3,7 @@ const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_8";
+const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_9";
 const TIMEFRAME_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000 };
 
 const CONFIG = {
@@ -1216,6 +1216,97 @@ function backtestReport(result) {
   ].join("\n");
 }
 
+async function enqueueBacktestAll(env, chatId, updateId) {
+  if (!env.BACKTEST_QUEUE) throw new Error("Backtest queue binding unavailable.");
+  if (!hasKV(env)) throw new Error("ALERTS KV binding unavailable.");
+
+  const jobId = String(updateId ?? `manual-${Date.now()}`);
+  const jobKey = `backtest-job:${jobId}`;
+  const existing = await getKV(env, jobKey);
+  if (existing) return "⏳ This full backtest is already queued or running. I’ll send the report when it finishes.";
+
+  const job = {
+    jobId,
+    chatId: String(chatId),
+    symbols: SYMBOLS,
+    createdAt: new Date().toISOString(),
+    status: "queued",
+    finalSent: false
+  };
+  await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+
+  try {
+    await env.BACKTEST_QUEUE.sendBatch(
+      SYMBOLS.map(symbol => ({ body: { type: "backtest_symbol", jobId, symbol } }))
+    );
+  } catch (error) {
+    try { await env.ALERTS.delete(jobKey); } catch {}
+    throw error;
+  }
+
+  return "⏳ Full backtest queued for all eight instruments. You can continue using the bot; I’ll send the combined report when it finishes.";
+}
+
+async function processBacktestQueue(batch, env) {
+  for (const message of batch.messages) {
+    try {
+      const body = message.body || {};
+      if (body.type !== "backtest_symbol" ||
+          !body.jobId || !SYMBOLS.includes(body.symbol)) {
+        message.ack();
+        continue;
+      }
+
+      const jobKey = `backtest-job:${body.jobId}`;
+      const rawJob = await getKV(env, jobKey);
+      if (!rawJob) {
+        message.ack();
+        continue;
+      }
+      const job = JSON.parse(rawJob);
+      if (job.status === "completed") {
+        message.ack();
+        continue;
+      }
+
+      const reportKey = `backtest-report:${body.jobId}:${body.symbol}`;
+      let report = await getKV(env, reportKey);
+      if (!report) {
+        try {
+          report = backtestReport(await backtestSymbol(body.symbol));
+        } catch (error) {
+          report = `⚠️ ${body.symbol}: ${errorText(error)}`;
+        }
+        await putKV(env, reportKey, report, { expirationTtl: 86400 });
+      }
+
+      const reports = [];
+      for (const symbol of SYMBOLS) {
+        reports.push(await getKV(env, `backtest-report:${body.jobId}:${symbol}`));
+      }
+
+      if (reports.every(Boolean) && !job.finalSent) {
+        const fullReport = [
+          "📡 TMS FX SENTINEL — FULL BACKTEST",
+          `Engine: ${STRATEGY_VERSION}`,
+          "",
+          reports.join("\n\n━━━━━━━━━━━━━━\n\n")
+        ].join("\n");
+        await replyLong(env, job.chatId, fullReport);
+        job.finalSent = true;
+        job.status = "completed";
+        job.completedAt = new Date().toISOString();
+        await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+      }
+
+      message.ack();
+    } catch (error) {
+      console.error("Backtest queue message failed:", errorText(error));
+      message.retry({ delaySeconds: 30 });
+    }
+  }
+}
+
 async function backtestAll() {
   const reports = [];
   for (const symbol of SYMBOLS) {
@@ -1290,8 +1381,7 @@ async function handleCommand(env, update) {
     if (command === "/scan") return replyLong(env, chatId, await scanAllMarkets());
     if (command === "/backtest") {
       if (argument === "ALL") {
-        await reply(env, chatId, "⏳ Starting full backtest. This may take a while.");
-        return replyLong(env, chatId, await backtestAll());
+        return reply(env, chatId, await enqueueBacktestAll(env, chatId, update.update_id));
       }
       const symbol = argument || "XAUUSD";
       if (!SYMBOLS.includes(symbol)) {
@@ -1432,6 +1522,10 @@ export default {
       return new Response("OK");
     }
     return new Response("Not found", { status: 404 });
+  },
+
+  async queue(batch, env) {
+    return processBacktestQueue(batch, env);
   },
 
   async scheduled(event, env, ctx) {
