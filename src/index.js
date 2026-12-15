@@ -1209,6 +1209,8 @@ function backtestReport(result) {
     "Exit: First SL or TP touch on subsequent candles.",
     "Same-candle SL/TP: Stop loss first.",
     "Spread/slippage: Not included; historical cost data unavailable.",
+    "History depth: Limited to the provider's available rolling candle window.",
+    "This is not a multi-year or statistically conclusive backtest.",
     "No future candles are used to confirm a setup.",
     "Historical results do not guarantee future performance."
   ].join("\n");
@@ -1329,6 +1331,7 @@ async function handleCommand(env, update) {
         "Completed candles only",
         "Backtest requires a fresh retest on the evaluated candle",
         "Historical trading costs: Not included",
+        "History is limited to the provider's rolling candle window",
         "Backtest reports data gaps and avoids patterns across missing candles",
         "Automatic technical alerts: OFF",
         "Status: Experimental",
