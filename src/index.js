@@ -565,10 +565,16 @@ function getStructure(bars) {
     if (candleTime(candle) - candleTime(previous) > TIMEFRAME_MS["1h"] * 1.5) continue;
     const swings = findSwings(bars.slice(0, i), 2, "1h");
     const lastHigh = swings.highs.at(-1), lastLow = swings.lows.at(-1);
-    if (lastHigh && previous.close <= lastHigh.price && candle.close > lastHigh.price) {
+    const highPathContinuous = lastHigh &&
+      countDataGaps(bars, "1h", lastHigh.index, i) === 0;
+    const lowPathContinuous = lastLow &&
+      countDataGaps(bars, "1h", lastLow.index, i) === 0;
+    if (highPathContinuous && previous.close <= lastHigh.price &&
+        candle.close > lastHigh.price) {
       latestBreak = { direction: "BULLISH", level: lastHigh.price, index: i, type: "BOS" };
     }
-    if (lastLow && previous.close >= lastLow.price && candle.close < lastLow.price) {
+    if (lowPathContinuous && previous.close >= lastLow.price &&
+        candle.close < lastLow.price) {
       latestBreak = { direction: "BEARISH", level: lastLow.price, index: i, type: "BOS" };
     }
   }
