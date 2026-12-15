@@ -3,7 +3,7 @@ const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_10";
+const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_11";
 const TIMEFRAME_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000 };
 
 const CONFIG = {
@@ -220,7 +220,7 @@ async function listSubscribers(env) {
     for (const key of page.keys || []) {
       const chatId = key.name.slice(5);
       const user = await getUser(env, chatId);
-      if (user?.notifications === true) subscribers.push({ chatId, user });
+      if (user?.notifications === true || user?.technicalSignals === true) subscribers.push({ chatId, user });
     }
     cursor = page.list_complete ? undefined : page.cursor;
     if (!page.list_complete && !cursor) {
@@ -410,8 +410,8 @@ async function activateNotifications(env, chatId) {
     "Economic release alerts: ON",
     "Check interval: 5 minutes", "",
     "Existing news and released events are the starting baseline.",
-    "Technical BUY/SELL notifications: OFF",
-    "Use /stopnotify to switch OFF."
+    "Technical BUY/SELL alerts: separately controlled by /signalnotify.",
+    "Use /stopnotify to switch OFF news/calendar alerts."
   ].join("\n");
 }
 
@@ -420,6 +420,32 @@ async function notifyUser(env, chatId, message) {
   catch (error) {
     console.error("Notification delivery failed:", errorText(error));
     return false;
+  }
+}
+
+async function runTechnicalSignalAlerts(env, subscribers) {
+  const targets = subscribers.filter(x => x.user?.technicalSignals === true);
+  if (!targets.length) return;
+  for (const symbol of SYMBOLS) {
+    let message;
+    try { message = await analyzeMarket(symbol); }
+    catch (error) { console.error("Technical signal scan failed:", symbol, errorText(error)); continue; }
+    if (!message.includes("OPPORTUNITY — WATCH") && !message.includes("CONFIRMED BUY SETUP") &&
+        !message.includes("CONFIRMED SELL SETUP")) continue;
+    const signatureParts = message.split("\n").filter(line =>
+      line.includes("OPPORTUNITY — WATCH") || line.includes("CONFIRMED BUY SETUP") ||
+      line.includes("CONFIRMED SELL SETUP") || line.startsWith("H1 liquidity sweep:") ||
+      line.startsWith("M15 stage:") || line.startsWith("Entry:"));
+    const signature = `${symbol}:${signatureParts.join("|")}`;
+    for (const target of targets) {
+      const user = target.user; user.signalSeen ||= [];
+      if (user.signalSeen.includes(signature)) continue;
+      if (await notifyUser(env, target.chatId, message)) {
+        user.signalSeen = uniqueList([...user.signalSeen, signature], 300);
+        try { await saveUser(env, target.chatId, user); }
+        catch (error) { console.error("Signal dedup save failed:", target.chatId, errorText(error)); }
+      }
+    }
   }
 }
 
@@ -435,6 +461,10 @@ async function runScheduled(env) {
   try {
     const subscribers = await listSubscribers(env);
     if (!subscribers.length) return;
+    try { await runTechnicalSignalAlerts(env, subscribers); }
+    catch (error) { console.error("Technical alert cycle failed:", errorText(error)); }
+    const newsSubscribers = subscribers.filter(x => x.user?.notifications === true);
+    if (!newsSubscribers.length) return;
     let news, events;
     try {
       [news, events] = await Promise.all([getNews(), getCalendar()]);
@@ -443,7 +473,7 @@ async function runScheduled(env) {
       return;
     }
     const now = Date.now();
-    for (const { chatId, user } of subscribers) {
+    for (const { chatId, user } of newsSubscribers) {
       user.newsSeen ||= [];
       user.eventSeen ||= [];
       user.alertedEvents ||= [];
@@ -863,6 +893,25 @@ function evaluateSetup(h4, h1, m15) {
 
 function createSetup(h4, h1, m15) { return evaluateSetup(h4, h1, m15); }
 
+// Early directional watch: never present this as an entry.
+function getOpportunity(setup) {
+  if (setup.side === "BUY" || setup.side === "SELL") return { status: "CONFIRMED", side: setup.side, reason: setup.reason };
+  if ((setup.trend === "BULLISH" || setup.trend === "BEARISH") && setup.structure?.direction === setup.trend) {
+    if (setup.stage === "RISK") return { status: "NO_BIAS", side: "WAIT", reason: "Risk validation failed. No trade is permitted." };
+    const side = setup.trend === "BULLISH" ? "BUY" : "SELL";
+    let reason = setup.reason || "Waiting for confirmation.";
+    if (setup.stage === "SWEEP") reason = setup.sweep
+      ? `Latest sweep is ${setup.sweep.direction}; waiting for a ${setup.trend} liquidity sweep.`
+      : `Waiting for a ${setup.trend} liquidity sweep.`;
+    else if (setup.stage === "DISPLACEMENT") reason = "Trend, structure and liquidity agree; waiting for M15 displacement.";
+    else if (setup.stage === "FVG") reason = "Waiting for a valid M15 fair value gap.";
+    else if (setup.stage === "RETEST") reason = "M15 displacement and FVG found; waiting for a later retest.";
+    else if (setup.stage === "RISK") reason = "Risk validation failed. No entry is permitted.";
+    return { status: "WATCH", side, reason };
+  }
+  return { status: "NO_BIAS", side: "WAIT", reason: setup.reason || "H4 trend and H1 structure are not aligned." };
+}
+
 // --------------------------------------------------
 // LIVE MARKET ANALYSIS
 // --------------------------------------------------
@@ -883,40 +932,38 @@ async function analyzeMarket(symbol) {
     const quote = quotes.find(q => q.symbol === symbol);
     if (!quoteIsValid(quote)) return `⚠️ ${symbol}: Current quote is invalid or stale. Analysis withheld.`;
     const setup = createSetup(h4, h1, m15);
+    const opportunity = getOpportunity(setup);
     const d = digitsFor(symbol);
-    if (setup.side === "WAIT") {
-      return [
-        `📊 TMS FX SENTINEL — ${symbol}`,
-        `Engine: ${STRATEGY_VERSION}`,
-        `H4: ${setup.trend}`,
-        `H1: ${setup.structure?.direction || "UNKNOWN"}`,
-        `H1 structure type: ${setup.structure?.type || "Not confirmed"}`,
-        `Sweep: ${setup.sweep?.direction || "Not detected"}`,
-        `Sweep age: ${setup.sweep ? setup.sweep.ageBars + " H1 bars" : "N/A"}`,
-        `M15 stage: ${setup.stage}`,
-        `M15 displacement/FVG/retest: ${setup.displacement ? "Confirmed" : "Not confirmed"}`,
-        "", "⏸️ DECISION: WAIT", setup.reason
-      ].join("\n");
-    }
-    return [
-      `📊 TMS FX SENTINEL — ${symbol}`,
-      `⚠️ EXPERIMENTAL SETUP: ${setup.side}`,
-      `Engine: ${STRATEGY_VERSION}`,
+    if (opportunity.status === "NO_BIAS") return [
+      `📊 TMS FX SENTINEL — ${symbol}`, `Engine: ${STRATEGY_VERSION}`,
+      `H4 trend: ${setup.trend}`, `H1 structure: ${setup.structure?.direction || "UNKNOWN"}`,
+      `H1 structure type: ${setup.structure?.type || "Not confirmed"}`, `M15 stage: ${setup.stage}`,
+      "", "⏸️ NO TRADE BIAS", opportunity.reason,
+      "Next: wait for H4 trend and H1 structure to align."
+    ].join("\n");
+    if (opportunity.status === "WATCH") return [
+      `📊 TMS FX SENTINEL — ${symbol}`, `🟡 ${opportunity.side} OPPORTUNITY — WATCH`,
+      `Engine: ${STRATEGY_VERSION}`, `Reference price: ${num(quote.mid, d)}`,
       `H4 trend: ${setup.trend}`,
-      `H1 structure: ${setup.structure.direction}`,
-      `H1 structure type: ${setup.structure.type || "Not specified"}`,
-      `H1 sweep: ${setup.sweep.direction}`,
-      `Sweep age: ${setup.sweep.ageBars} H1 bars`,
-      `Sweep time: ${formatTime(setup.sweep.time)}`,
-      `Displacement time: ${formatTime(setup.fvg.displacementTime)}`,
+      `H1 structure: ${setup.structure.direction} (${setup.structure.type || "confirmed"})`,
+      `H1 liquidity sweep: ${setup.sweep?.direction || "Not detected"}`,
+      `Sweep age: ${setup.sweep ? setup.sweep.ageBars + " H1 bars" : "N/A"}`,
+      `M15 stage: ${setup.stage}`, `Next confirmation: ${opportunity.reason}`,
+      "", "NO ENTRY YET — do not open a trade from this watch alert.",
+      "An entry, SL and TP will be issued only after the complete trigger confirms."
+    ].join("\n");
+    return [
+      `📊 TMS FX SENTINEL — ${symbol}`, `🚨 CONFIRMED ${setup.side} SETUP`,
+      `Engine: ${STRATEGY_VERSION}`, `H4 trend: ${setup.trend}`,
+      `H1 structure: ${setup.structure.direction}`, `H1 liquidity sweep: ${setup.sweep.direction}`,
+      `Sweep age: ${setup.sweep.ageBars} H1 bars`, `Sweep time: ${formatTime(setup.sweep.time)}`,
+      `M15 displacement: ${formatTime(setup.fvg.displacementTime)}`,
       `FVG confirmation: ${formatTime(setup.fvg.createdTime)}`,
       `FVG zone: ${num(setup.fvg.low, d)} - ${num(setup.fvg.high, d)}`,
       `Retest time: ${formatTime(setup.fvg.retestTime)}`,
-      `Entry: ${num(setup.entry, d)}`,
-      `Stop loss: ${num(setup.stop, d)}`,
-      `Take profit: ${num(setup.target, d)}`,
-      `Risk/reward: 1:${CONFIG.rewardRisk}`, "",
-      "Historical trading costs are not included.",
+      `Entry: ${num(setup.entry, d)}`, `Stop loss: ${num(setup.stop, d)}`,
+      `Take profit: ${num(setup.target, d)}`, `Risk/reward: 1:${CONFIG.rewardRisk}`, "",
+      "Signal is based on completed candles. Check spread and execution before any trade.",
       "Experimental research only. No orders are placed."
     ].join("\n");
   } catch (error) {
@@ -931,7 +978,7 @@ async function scanAllMarkets() {
   return [
     "📡 TMS FX SENTINEL — FULL MARKET SCAN", "",
     results.join("\n\n━━━━━━━━━━━━━━\n\n"), "",
-    "All signals are experimental. WAIT means conditions were not fully confirmed."
+    "WATCH = directional opportunity, not an entry. CONFIRMED BUY/SELL includes entry, SL and TP."
   ].join("\n");
 }
 
@@ -1412,8 +1459,9 @@ async function handleCommand(env, update) {
         "/scan — Scan all eight instruments",
         "/backtest XAUUSD — Backtest one instrument",
         "/backtest all — Backtest all instruments",
-        "/signals — Strategy status", "/autonotify — Activate alerts",
-        "/stopnotify — Stop alerts", "/notifystatus — Alert status",
+        "/signals — Strategy status", "/autonotify — News/calendar alerts",
+        "/signalnotify — Automatic BUY/SELL alerts", "/stopsignals — Stop technical alerts",
+        "/stopnotify — Stop news/calendar alerts", "/notifystatus — Alert status",
         "/status — Bot status", "/help — Commands"
       ].join("\n"));
     }
@@ -1422,8 +1470,8 @@ async function handleCommand(env, update) {
         "📖 TMS FX SENTINEL COMMANDS", "",
         "/market", "/gold", "/forex", "/news", "/calendar",
         "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
-        "/backtest all", "/signals", "/autonotify",
-        "/stopnotify", "/notifystatus", "/status"
+        "/backtest all", "/signals", "/autonotify", "/signalnotify",
+        "/stopsignals", "/stopnotify", "/notifystatus", "/status"
       ].join("\n"));
     }
     if (command === "/market") return replyLong(env, chatId, await marketMessage(SYMBOLS));
@@ -1457,6 +1505,24 @@ async function handleCommand(env, update) {
     if (command === "/autonotify") {
       return reply(env, chatId, await activateNotifications(env, chatId));
     }
+    if (command === "/signalnotify") {
+      const user = await getUser(env, chatId) || {};
+      user.chatId = String(chatId); user.technicalSignals = true; user.signalSeen ||= [];
+      await saveUser(env, chatId, user);
+      return reply(env, chatId, [
+        "📡 TECHNICAL BUY/SELL ALERTS ACTIVATED",
+        "Monitoring: XAUUSD and seven major FX pairs",
+        "Early WATCH alerts: ON",
+        "Confirmed BUY/SELL alerts with entry, SL and TP: ON",
+        "Scan interval: 5 minutes (completed candles only)",
+        "Use /stopsignals to disable."
+      ].join("\n"));
+    }
+    if (command === "/stopsignals") {
+      const user = await getUser(env, chatId) || {};
+      user.technicalSignals = false; await saveUser(env, chatId, user);
+      return reply(env, chatId, "🔕 Technical BUY/SELL alerts stopped. Use /signalnotify to reactivate.");
+    }
     if (command === "/stopnotify") {
       const user = await getUser(env, chatId) || {};
       user.notifications = false;
@@ -1468,7 +1534,8 @@ async function handleCommand(env, update) {
       return reply(env, chatId, [
         `Automatic notifications: ${user?.notifications ? "ON 🟢" : "OFF 🔴"}`,
         "News/calendar checks: Every 5 minutes",
-        "Technical signals: OFF"
+        `Technical BUY/SELL alerts: ${user?.technicalSignals ? "ON 🟢" : "OFF 🔴"}`,
+        "Signal scan interval: Every 5 minutes"
       ].join("\n"));
     }
     if (command === "/signals") {
@@ -1487,7 +1554,7 @@ async function handleCommand(env, update) {
         "Historical trading costs: Not included",
         "History is limited to the provider's rolling candle window",
         "Backtest reports data gaps and avoids patterns across missing candles",
-        "Automatic technical alerts: OFF",
+        "Automatic technical alerts: Opt-in with /signalnotify",
         "Status: Experimental",
         "No automated orders are placed."
       ].join("\n"));
@@ -1499,7 +1566,7 @@ async function handleCommand(env, update) {
         "Market data: Biquote API", "News monitoring: Available",
         "Economic calendar: Available", "Strategy: ICT / SMC-inspired",
         "Technical analysis: Experimental", "Historical backtesting: Available",
-        "Automatic technical alerts: OFF", "Automated orders: DISABLED",
+        "Automatic technical alerts: User opt-in", "Automated orders: DISABLED",
         "Timezone: Nigeria (WAT)"
       ].join("\n"));
     }
