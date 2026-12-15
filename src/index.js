@@ -4,7 +4,7 @@ const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_HISTORICAL_DIAGNOSTICS_2";
+const STRATEGY_VERSION = "TMS_V1_HISTORICAL_DIAGNOSTICS_3";
 
 const TIMEFRAME_MS = {
   "15m": 900000,
@@ -167,7 +167,6 @@ function quoteMessage(q) {
 
 async function marketMessage(symbols) {
   const quotes = await getQuotes(symbols);
-
   return quotes.length
     ? quotes.map(quoteMessage).join("\n\n")
     : "No market quotes are available right now.";
@@ -208,7 +207,6 @@ async function getCalendar() {
   const data = await fetchJSON(
     `${API}/calendar/upcoming?importance=high&limit=20`
   );
-
   return Array.isArray(data) ? data : data.events || [];
 }
 
@@ -229,20 +227,15 @@ function compare(actual, forecast) {
     return "Comparison unavailable";
   }
 
-  return a > f
-    ? "Above forecast"
-    : a < f
-      ? "Below forecast"
-      : "In line with forecast";
+  return a > f ? "Above forecast" :
+    a < f ? "Below forecast" : "In line with forecast";
 }
 
 function calendarMessage(event) {
   const released = event.actual != null;
 
   return [
-    released
-      ? "📊 ECONOMIC DATA RELEASED"
-      : "📅 HIGH-IMPACT ECONOMIC EVENT",
+    released ? "📊 ECONOMIC DATA RELEASED" : "📅 HIGH-IMPACT ECONOMIC EVENT",
     "",
     `Event: ${event.name || "Unknown event"}`,
     `Currency/Country: ${event.currency || event.countryCode || "Unknown"}`,
@@ -260,10 +253,7 @@ function calendarMessage(event) {
 
 async function activateNotifications(env, chatId) {
   const user = await getUser(env, chatId) || {};
-  const [news, events] = await Promise.all([
-    getNews(),
-    getCalendar()
-  ]);
+  const [news, events] = await Promise.all([getNews(), getCalendar()]);
 
   user.notifications = true;
   user.newsSeen = uniqueList(news.map(newsKey));
@@ -307,10 +297,7 @@ async function runScheduled(env) {
   let news, events;
 
   try {
-    [news, events] = await Promise.all([
-      getNews(),
-      getCalendar()
-    ]);
+    [news, events] = await Promise.all([getNews(), getCalendar()]);
   } catch (error) {
     console.error("Scheduled data fetch failed:", error.message);
     return;
@@ -326,7 +313,6 @@ async function runScheduled(env) {
 
     for (const item of news) {
       const key = newsKey(item);
-
       if (!user.newsSeen.includes(key)) {
         await notifyUser(env, chatId, newsMessage(item));
         user.newsSeen.push(key);
@@ -336,7 +322,6 @@ async function runScheduled(env) {
     for (const event of events) {
       const key = eventKey(event);
       const eventTime = new Date(event.time).getTime();
-
       if (!Number.isFinite(eventTime)) continue;
 
       const released = event.actual != null;
@@ -383,9 +368,7 @@ async function getCandles(symbol, interval, limit = 1000) {
         : null;
 
   if (!raw) {
-    throw new Error(
-      `${symbol} ${interval}: API response has no bars array.`
-    );
+    throw new Error(`${symbol} ${interval}: API response has no bars array.`);
   }
 
   const bars = raw
@@ -411,7 +394,6 @@ async function getCandles(symbol, interval, limit = 1000) {
 
   for (const bar of bars) {
     const key = candleTime(bar);
-
     if (!seen.has(key)) {
       seen.add(key);
       unique.push(bar);
@@ -419,9 +401,7 @@ async function getCandles(symbol, interval, limit = 1000) {
   }
 
   if (!unique.length) {
-    throw new Error(
-      `${symbol} ${interval}: API returned zero valid closed candles.`
-    );
+    throw new Error(`${symbol} ${interval}: API returned zero valid closed candles.`);
   }
 
   return unique;
@@ -431,9 +411,7 @@ function ema(values, period) {
   if (values.length < period) return null;
 
   const k = 2 / (period + 1);
-
-  let result =
-    values.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  let result = values.slice(0, period).reduce((a, b) => a + b, 0) / period;
 
   for (let i = period; i < values.length; i++) {
     result = values[i] * k + result * (1 - k);
@@ -473,25 +451,16 @@ function findSwings(bars, strength = 2) {
       if (
         bars[i].high <= bars[i - j].high ||
         bars[i].high <= bars[i + j].high
-      ) {
-        isHigh = false;
-      }
+      ) isHigh = false;
 
       if (
         bars[i].low >= bars[i - j].low ||
         bars[i].low >= bars[i + j].low
-      ) {
-        isLow = false;
-      }
+      ) isLow = false;
     }
 
-    if (isHigh) {
-      highs.push({ index: i, price: bars[i].high });
-    }
-
-    if (isLow) {
-      lows.push({ index: i, price: bars[i].low });
-    }
+    if (isHigh) highs.push({ index: i, price: bars[i].high });
+    if (isLow) lows.push({ index: i, price: bars[i].low });
   }
 
   return { highs, lows };
@@ -501,19 +470,14 @@ function findSwings(bars, strength = 2) {
 
 function getStructure(bars) {
   if (!Array.isArray(bars) || bars.length < 10) {
-    return {
-      direction: "UNKNOWN",
-      reason: "Insufficient candles"
-    };
+    return { direction: "UNKNOWN", reason: "Insufficient candles" };
   }
 
   let latestBreak = null;
   const start = Math.max(5, bars.length - 10);
 
   for (let i = start; i < bars.length; i++) {
-    const history = bars.slice(0, i);
-    const swings = findSwings(history, 2);
-
+    const swings = findSwings(bars.slice(0, i), 2);
     const candle = bars[i];
     const previous = bars[i - 1];
 
@@ -563,66 +527,59 @@ function getStructure(bars) {
   const previousLow = swings.lows.at(-2).price;
   const latestLow = swings.lows.at(-1).price;
 
-  if (
-    latestHigh > previousHigh &&
-    latestLow > previousLow
-  ) {
-    return {
-      direction: "BULLISH",
-      high: latestHigh,
-      low: latestLow,
-      type: "HH/HL"
-    };
+  if (latestHigh > previousHigh && latestLow > previousLow) {
+    return { direction: "BULLISH", high: latestHigh, low: latestLow, type: "HH/HL" };
   }
 
-  if (
-    latestHigh < previousHigh &&
-    latestLow < previousLow
-  ) {
-    return {
-      direction: "BEARISH",
-      high: latestHigh,
-      low: latestLow,
-      type: "LH/LL"
-    };
+  if (latestHigh < previousHigh && latestLow < previousLow) {
+    return { direction: "BEARISH", high: latestHigh, low: latestLow, type: "LH/LL" };
   }
 
-  return {
-    direction: "RANGE",
-    high: latestHigh,
-    low: latestLow,
-    type: "RANGING"
-  };
+  return { direction: "RANGE", high: latestHigh, low: latestLow, type: "RANGING" };
 }
 
+// LIQUIDITY SWEEP DETECTION — DIAGNOSTICS 3
+
 function detectLiquiditySweep(bars) {
-  if (bars.length < 20) return null;
+  if (!Array.isArray(bars) || bars.length < 20) return null;
 
   const start = Math.max(10, bars.length - 5);
 
   for (let i = bars.length - 1; i >= start; i--) {
-    const swings = findSwings(bars.slice(0, i));
+    const swings = findSwings(bars.slice(0, i), 2);
     const candle = bars[i];
 
     const sweptHigh = swings.highs
       .slice(-5)
-      .filter(s =>
-        candle.high > s.price &&
-        candle.close < s.price
-      )
+      .filter(s => candle.high > s.price && candle.close < s.price)
       .at(-1);
 
     const sweptLow = swings.lows
       .slice(-5)
-      .filter(s =>
-        candle.low < s.price &&
-        candle.close > s.price
-      )
+      .filter(s => candle.low < s.price && candle.close > s.price)
       .at(-1);
+
+    // A candle that sweeps both sides is ambiguous.
+    // Do not arbitrarily classify it as bullish or bearish.
+
+    if (sweptHigh && sweptLow) {
+      return {
+        direction: "AMBIGUOUS",
+        sweptHigh: true,
+        sweptLow: true,
+        highLevel: sweptHigh.price,
+        lowLevel: sweptLow.price,
+        highExtreme: candle.high,
+        lowExtreme: candle.low,
+        index: i
+      };
+    }
 
     if (sweptLow) {
       return {
         direction: "BULLISH",
+        sweptHigh: false,
+        sweptLow: true,
         level: sweptLow.price,
         extreme: candle.low,
         index: i
@@ -632,6 +589,8 @@ function detectLiquiditySweep(bars) {
     if (sweptHigh) {
       return {
         direction: "BEARISH",
+        sweptHigh: true,
+        sweptLow: false,
         level: sweptHigh.price,
         extreme: candle.high,
         index: i
@@ -655,9 +614,7 @@ function hasDisplacement(bars, side) {
 
   const body = Math.abs(recent.close - recent.open);
 
-  if (!averageBody || body < averageBody * 1.2) {
-    return false;
-  }
+  if (!averageBody || body < averageBody * 1.2) return false;
 
   return side === "BUY"
     ? recent.close > recent.open
@@ -681,20 +638,13 @@ function detectFVG(bars, side) {
       const high = third.low;
 
       if (high <= low || middle.close <= middle.open) continue;
-
-      if (
-        bars.slice(i + 1, lastIndex).some(b => b.low <= low)
-      ) {
-        continue;
-      }
+      if (bars.slice(i + 1, lastIndex).some(b => b.low <= low)) continue;
 
       if (
         last.low <= high &&
         last.close > high &&
         last.close > last.open
-      ) {
-        return { low, high };
-      }
+      ) return { low, high };
     }
 
     if (side === "SELL") {
@@ -702,20 +652,13 @@ function detectFVG(bars, side) {
       const high = first.low;
 
       if (high <= low || middle.close >= middle.open) continue;
-
-      if (
-        bars.slice(i + 1, lastIndex).some(b => b.high >= high)
-      ) {
-        continue;
-      }
+      if (bars.slice(i + 1, lastIndex).some(b => b.high >= high)) continue;
 
       if (
         last.high >= low &&
         last.close < low &&
         last.close < last.open
-      ) {
-        return { low, high };
-      }
+      ) return { low, high };
     }
   }
 
@@ -724,31 +667,21 @@ function detectFVG(bars, side) {
 
 function getTrend(bars) {
   const closes = bars.map(b => b.close);
-
   const currentEMA = ema(closes, 100);
   const olderEMA = ema(closes.slice(0, -10), 100);
 
-  if (currentEMA === null || olderEMA === null) {
-    return "UNKNOWN";
-  }
+  if (currentEMA === null || olderEMA === null) return "UNKNOWN";
 
   const last = bars.at(-1);
 
-  if (last.close > currentEMA && currentEMA > olderEMA) {
-    return "BULLISH";
-  }
-
-  if (last.close < currentEMA && currentEMA < olderEMA) {
-    return "BEARISH";
-  }
+  if (last.close > currentEMA && currentEMA > olderEMA) return "BULLISH";
+  if (last.close < currentEMA && currentEMA < olderEMA) return "BEARISH";
 
   return "NEUTRAL";
 }
 
 function createSetup(h4, h1, m15) {
-  if (h4.length < 110 || h1.length < 40 || m15.length < 40) {
-    return null;
-  }
+  if (h4.length < 110 || h1.length < 40 || m15.length < 40) return null;
 
   const trend = getTrend(h4);
   const structure = getStructure(h1);
@@ -756,9 +689,7 @@ function createSetup(h4, h1, m15) {
   const volatility = atr(m15, 14);
   const last = m15.at(-1);
 
-  if (!volatility || volatility <= 0 || !last) {
-    return null;
-  }
+  if (!volatility || volatility <= 0 || !last) return null;
 
   let side = "WAIT";
 
@@ -766,24 +697,17 @@ function createSetup(h4, h1, m15) {
     trend === "BULLISH" &&
     structure.direction === "BULLISH" &&
     sweep?.direction === "BULLISH"
-  ) {
-    side = "BUY";
-  }
+  ) side = "BUY";
 
   if (
     trend === "BEARISH" &&
     structure.direction === "BEARISH" &&
     sweep?.direction === "BEARISH"
-  ) {
-    side = "SELL";
-  }
+  ) side = "SELL";
 
   if (side === "WAIT") {
     return {
-      side,
-      trend,
-      structure,
-      sweep,
+      side, trend, structure, sweep,
       displacement: false,
       fvg: null,
       reason: "Trend, structure and sweep are not aligned."
@@ -795,12 +719,8 @@ function createSetup(h4, h1, m15) {
 
   if (!displacement || !fvg) {
     return {
-      side: "WAIT",
-      trend,
-      structure,
-      sweep,
-      displacement,
-      fvg,
+      side: "WAIT", trend, structure, sweep,
+      displacement, fvg,
       reason: !displacement
         ? "M15 displacement not detected."
         : "M15 FVG retest not detected."
@@ -809,7 +729,6 @@ function createSetup(h4, h1, m15) {
 
   const entry = last.close;
   const recent = m15.slice(-6);
-
   const recentLow = Math.min(...recent.map(b => b.low));
   const recentHigh = Math.max(...recent.map(b => b.high));
 
@@ -819,18 +738,9 @@ function createSetup(h4, h1, m15) {
 
   const risk = Math.abs(entry - stop);
 
-  if (
-    !Number.isFinite(risk) ||
-    risk <= 0 ||
-    risk > volatility * 5
-  ) {
+  if (!Number.isFinite(risk) || risk <= 0 || risk > volatility * 5) {
     return {
-      side,
-      trend,
-      structure,
-      sweep,
-      displacement,
-      fvg,
+      side, trend, structure, sweep, displacement, fvg,
       reason: "Risk validation failed."
     };
   }
@@ -840,26 +750,15 @@ function createSetup(h4, h1, m15) {
     : entry - risk * 2;
 
   return {
-    side,
-    trend,
-    structure,
-    sweep,
-    displacement,
-    fvg,
-    entry,
-    stop,
-    target,
-    risk,
-    volatility
+    side, trend, structure, sweep, displacement, fvg,
+    entry, stop, target, risk, volatility
   };
 }
 
 // MARKET ANALYSIS
 
 async function analyzeMarket(symbol) {
-  if (!SYMBOLS.includes(symbol)) {
-    return "Unsupported symbol. Use /market.";
-  }
+  if (!SYMBOLS.includes(symbol)) return "Unsupported symbol. Use /market.";
 
   try {
     const [h4, h1, m15] = await Promise.all([
@@ -931,10 +830,7 @@ async function scanAllMarkets() {
 
 function closedHistoryAt(bars, timeframe, signalCloseTime) {
   const duration = TIMEFRAME_MS[timeframe];
-
-  return bars.filter(
-    bar => candleTime(bar) + duration <= signalCloseTime
-  );
+  return bars.filter(bar => candleTime(bar) + duration <= signalCloseTime);
 }
 
 async function getBacktestCandles(symbol) {
@@ -948,14 +844,12 @@ async function getBacktestCandles(symbol) {
 }
 
 async function backtestSymbol(symbol) {
-  const data = await getBacktestCandles(symbol);
-  const { h4, h1, m15 } = data;
+  const { h4, h1, m15 } = await getBacktestCandles(symbol);
 
   const diagnostics = {
     h4Candles: h4.length,
     h1Candles: h1.length,
     m15Candles: m15.length,
-
     evaluated: 0,
     insufficientHistory: 0,
 
@@ -980,7 +874,18 @@ async function backtestSymbol(symbol) {
 
     sweepBullish: 0,
     sweepBearish: 0,
+    sweepAmbiguous: 0,
     sweepNone: 0,
+
+    alignedBullishSweep: 0,
+    alignedBullishOppositeSweep: 0,
+    alignedBullishNoSweep: 0,
+    alignedBullishAmbiguous: 0,
+
+    alignedBearishSweep: 0,
+    alignedBearishOppositeSweep: 0,
+    alignedBearishNoSweep: 0,
+    alignedBearishAmbiguous: 0,
 
     buySetups: 0,
     sellSetups: 0
@@ -998,15 +903,12 @@ async function backtestSymbol(symbol) {
   let losses = 0;
   let unresolved = 0;
   let skipped = 0;
-
   let netR = 0;
   let grossWinR = 0;
   let grossLossR = 0;
-
   let equity = 0;
   let peak = 0;
   let maxDrawdown = 0;
-
   let lastExitIndex = -1;
 
   const trades = [];
@@ -1015,21 +917,10 @@ async function backtestSymbol(symbol) {
     if (i <= lastExitIndex) continue;
 
     const signalBar = m15[i];
-    const closeTime =
-      candleTime(signalBar) + TIMEFRAME_MS["15m"];
+    const closeTime = candleTime(signalBar) + TIMEFRAME_MS["15m"];
 
-    const h4History = closedHistoryAt(
-      h4,
-      "4h",
-      closeTime
-    );
-
-    const h1History = closedHistoryAt(
-      h1,
-      "1h",
-      closeTime
-    );
-
+    const h4History = closedHistoryAt(h4, "4h", closeTime);
+    const h1History = closedHistoryAt(h1, "1h", closeTime);
     const m15History = m15.slice(0, i + 1);
 
     if (
@@ -1043,44 +934,24 @@ async function backtestSymbol(symbol) {
 
     diagnostics.evaluated++;
 
-    // Calculate each strategy component independently.
-    // This prevents early WAIT returns from hiding later diagnostics.
-
     const trend = getTrend(h4History);
     const structure = getStructure(h1History);
     const sweep = detectLiquiditySweep(h1History);
-
-    // H4 trend distribution
 
     if (trend === "BULLISH") diagnostics.trendBullish++;
     else if (trend === "BEARISH") diagnostics.trendBearish++;
     else if (trend === "NEUTRAL") diagnostics.trendNeutral++;
     else diagnostics.trendUnknown++;
 
-    // H1 structure distribution
+    if (structure.direction === "BULLISH") diagnostics.h1Bullish++;
+    else if (structure.direction === "BEARISH") diagnostics.h1Bearish++;
+    else if (structure.direction === "RANGE") diagnostics.h1Range++;
+    else diagnostics.h1Unknown++;
 
-    if (structure.direction === "BULLISH") {
-      diagnostics.h1Bullish++;
-    } else if (structure.direction === "BEARISH") {
-      diagnostics.h1Bearish++;
-    } else if (structure.direction === "RANGE") {
-      diagnostics.h1Range++;
-    } else {
-      diagnostics.h1Unknown++;
-    }
-
-    // Liquidity sweep distribution
-
-    if (sweep?.direction === "BULLISH") {
-      diagnostics.sweepBullish++;
-    } else if (sweep?.direction === "BEARISH") {
-      diagnostics.sweepBearish++;
-    } else {
-      diagnostics.sweepNone++;
-    }
-
-    // Rejection waterfall:
-    // Each evaluated candle is assigned to its first failed condition.
+    if (sweep?.direction === "BULLISH") diagnostics.sweepBullish++;
+    else if (sweep?.direction === "BEARISH") diagnostics.sweepBearish++;
+    else if (sweep?.direction === "AMBIGUOUS") diagnostics.sweepAmbiguous++;
+    else diagnostics.sweepNone++;
 
     if (trend !== "BULLISH" && trend !== "BEARISH") {
       diagnostics.trendRejected++;
@@ -1093,6 +964,32 @@ async function backtestSymbol(symbol) {
     }
 
     diagnostics.alignedTrendStructure++;
+
+    // Record the sweep breakdown specifically within aligned bars.
+
+    if (trend === "BULLISH") {
+      if (sweep?.direction === "BULLISH") {
+        diagnostics.alignedBullishSweep++;
+      } else if (sweep?.direction === "BEARISH") {
+        diagnostics.alignedBullishOppositeSweep++;
+      } else if (sweep?.direction === "AMBIGUOUS") {
+        diagnostics.alignedBullishAmbiguous++;
+      } else {
+        diagnostics.alignedBullishNoSweep++;
+      }
+    }
+
+    if (trend === "BEARISH") {
+      if (sweep?.direction === "BEARISH") {
+        diagnostics.alignedBearishSweep++;
+      } else if (sweep?.direction === "BULLISH") {
+        diagnostics.alignedBearishOppositeSweep++;
+      } else if (sweep?.direction === "AMBIGUOUS") {
+        diagnostics.alignedBearishAmbiguous++;
+      } else {
+        diagnostics.alignedBearishNoSweep++;
+      }
+    }
 
     if (sweep?.direction !== trend) {
       diagnostics.sweepRejected++;
@@ -1113,14 +1010,7 @@ async function backtestSymbol(symbol) {
       continue;
     }
 
-    // All confluence conditions passed.
-    // Use the same setup function to calculate entry, SL and TP.
-
-    const setup = createSetup(
-      h4History,
-      h1History,
-      m15History
-    );
+    const setup = createSetup(h4History, h1History, m15History);
 
     if (!setup) {
       skipped++;
@@ -1132,41 +1022,23 @@ async function backtestSymbol(symbol) {
       continue;
     }
 
-    if (
-      setup.side !== "BUY" &&
-      setup.side !== "SELL"
-    ) {
+    if (setup.side !== "BUY" && setup.side !== "SELL") {
       skipped++;
       continue;
     }
 
-    if (setup.side === "BUY") {
-      diagnostics.buySetups++;
-    } else {
-      diagnostics.sellSetups++;
-    }
+    if (setup.side === "BUY") diagnostics.buySetups++;
+    else diagnostics.sellSetups++;
 
-    const {
-      entry,
-      stop,
-      target,
-      risk
-    } = setup;
+    const { entry, stop, target, risk } = setup;
 
-    if (
-      ![entry, stop, target, risk].every(Number.isFinite) ||
-      risk <= 0
-    ) {
+    if (![entry, stop, target, risk].every(Number.isFinite) || risk <= 0) {
       diagnostics.invalidRisk++;
       continue;
     }
 
     let outcome = null;
     let exitIndex = -1;
-
-    // Walk forward candle by candle.
-    // If SL and TP are both touched on the same candle,
-    // conservatively count the stop loss first.
 
     for (let j = i + 1; j < m15.length; j++) {
       const bar = m15[j];
@@ -1217,21 +1089,13 @@ async function backtestSymbol(symbol) {
 
     netR += resultR;
     equity += resultR;
-
     peak = Math.max(peak, equity);
-    maxDrawdown = Math.max(
-      maxDrawdown,
-      peak - equity
-    );
-
+    maxDrawdown = Math.max(maxDrawdown, peak - equity);
     lastExitIndex = exitIndex;
   }
 
   const closedTrades = wins + losses;
-
-  const winRate = closedTrades
-    ? wins / closedTrades * 100
-    : 0;
+  const winRate = closedTrades ? wins / closedTrades * 100 : 0;
 
   const profitFactor = grossLossR > 0
     ? grossWinR / grossLossR
@@ -1239,9 +1103,7 @@ async function backtestSymbol(symbol) {
       ? null
       : 0;
 
-  const expectancy = closedTrades
-    ? netR / closedTrades
-    : 0;
+  const expectancy = closedTrades ? netR / closedTrades : 0;
 
   return {
     symbol,
@@ -1301,10 +1163,23 @@ function backtestReport(result) {
     `Structure rejected: ${d.structureRejected}`,
     `Trend/structure aligned: ${d.alignedTrendStructure}`,
     "",
-    "H1 LIQUIDITY SWEEPS",
+    "H1 LIQUIDITY SWEEPS — ALL EVALUATED BARS",
     `Bullish sweeps: ${d.sweepBullish}`,
     `Bearish sweeps: ${d.sweepBearish}`,
+    `Ambiguous both-side sweeps: ${d.sweepAmbiguous}`,
     `No sweep: ${d.sweepNone}`,
+    "",
+    "SWEEPS DURING BULLISH ALIGNMENT",
+    `Correct bullish sweeps: ${d.alignedBullishSweep}`,
+    `Opposite bearish sweeps: ${d.alignedBullishOppositeSweep}`,
+    `Ambiguous sweeps: ${d.alignedBullishAmbiguous}`,
+    `No sweep: ${d.alignedBullishNoSweep}`,
+    "",
+    "SWEEPS DURING BEARISH ALIGNMENT",
+    `Correct bearish sweeps: ${d.alignedBearishSweep}`,
+    `Opposite bullish sweeps: ${d.alignedBearishOppositeSweep}`,
+    `Ambiguous sweeps: ${d.alignedBearishAmbiguous}`,
+    `No sweep: ${d.alignedBearishNoSweep}`,
     "",
     `Sweep rejected: ${d.sweepRejected}`,
     `Displacement rejected: ${d.displacementRejected}`,
@@ -1339,9 +1214,7 @@ async function backtestAll() {
 
   for (const symbol of SYMBOLS) {
     try {
-      reports.push(
-        backtestReport(await backtestSymbol(symbol))
-      );
+      reports.push(backtestReport(await backtestSymbol(symbol)));
     } catch (error) {
       reports.push(`⚠️ ${symbol}: ${error.message}`);
     }
@@ -1358,7 +1231,6 @@ async function backtestAll() {
 
 async function handleCommand(env, update) {
   const message = update.message;
-
   if (!message || !message.text) return;
 
   const chatId = message.chat.id;
@@ -1369,10 +1241,8 @@ async function handleCommand(env, update) {
   try {
     if (command === "/start") {
       const user = await getUser(env, chatId) || {};
-
       user.chatId = String(chatId);
       user.started = true;
-
       await saveUser(env, chatId, user);
 
       return reply(env, chatId, [
@@ -1418,86 +1288,51 @@ async function handleCommand(env, update) {
     }
 
     if (command === "/market") {
-      return replyLong(
-        env,
-        chatId,
-        await marketMessage(SYMBOLS)
-      );
+      return replyLong(env, chatId, await marketMessage(SYMBOLS));
     }
 
     if (command === "/gold") {
-      return reply(
-        env,
-        chatId,
-        await marketMessage(["XAUUSD"])
-      );
+      return reply(env, chatId, await marketMessage(["XAUUSD"]));
     }
 
     if (command === "/forex") {
-      return replyLong(
-        env,
-        chatId,
-        await marketMessage(FOREX)
-      );
+      return replyLong(env, chatId, await marketMessage(FOREX));
     }
 
     if (command === "/news") {
       const news = await getNews();
-
       return replyLong(
         env,
         chatId,
         news.length
-          ? news.slice(0, 5).map(newsMessage).join(
-              "\n\n──────────\n\n"
-            )
+          ? news.slice(0, 5).map(newsMessage).join("\n\n──────────\n\n")
           : "No market news available."
       );
     }
 
     if (command === "/calendar") {
       const events = await getCalendar();
-
       return replyLong(
         env,
         chatId,
         events.length
-          ? events.slice(0, 10).map(calendarMessage).join(
-              "\n\n──────────\n\n"
-            )
+          ? events.slice(0, 10).map(calendarMessage).join("\n\n──────────\n\n")
           : "No high-impact events available."
       );
     }
 
     if (command === "/analyze") {
-      return reply(
-        env,
-        chatId,
-        await analyzeMarket(argument || "XAUUSD")
-      );
+      return reply(env, chatId, await analyzeMarket(argument || "XAUUSD"));
     }
 
     if (command === "/scan") {
-      return replyLong(
-        env,
-        chatId,
-        await scanAllMarkets()
-      );
+      return replyLong(env, chatId, await scanAllMarkets());
     }
 
     if (command === "/backtest") {
       if (argument === "ALL") {
-        await reply(
-          env,
-          chatId,
-          "⏳ Starting full backtest. This may take a while."
-        );
-
-        return replyLong(
-          env,
-          chatId,
-          await backtestAll()
-        );
+        await reply(env, chatId, "⏳ Starting full backtest. This may take a while.");
+        return replyLong(env, chatId, await backtestAll());
       }
 
       const symbol = argument || "XAUUSD";
@@ -1524,18 +1359,12 @@ async function handleCommand(env, update) {
     }
 
     if (command === "/autonotify") {
-      return reply(
-        env,
-        chatId,
-        await activateNotifications(env, chatId)
-      );
+      return reply(env, chatId, await activateNotifications(env, chatId));
     }
 
     if (command === "/stopnotify") {
       const user = await getUser(env, chatId) || {};
-
       user.notifications = false;
-
       await saveUser(env, chatId, user);
 
       return reply(
@@ -1547,7 +1376,6 @@ async function handleCommand(env, update) {
 
     if (command === "/notifystatus") {
       const user = await getUser(env, chatId);
-
       return reply(env, chatId, [
         `Automatic notifications: ${user?.notifications ? "ON 🟢" : "OFF 🔴"}`,
         "News/calendar checks: Every 5 minutes",
@@ -1590,12 +1418,7 @@ async function handleCommand(env, update) {
     }
   } catch (error) {
     console.error("Command error:", error.message);
-
-    return reply(
-      env,
-      chatId,
-      `⚠️ Command failed: ${error.message}`
-    );
+    return reply(env, chatId, `⚠️ Command failed: ${error.message}`);
   }
 }
 
@@ -1605,42 +1428,26 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (
-      request.method === "GET" &&
-      url.pathname === "/"
-    ) {
+    if (request.method === "GET" && url.pathname === "/") {
       return new Response("TMS FX SENTINEL is online.");
     }
 
-    if (
-      request.method === "GET" &&
-      url.pathname === "/setup"
-    ) {
+    if (request.method === "GET" && url.pathname === "/setup") {
       const key = url.searchParams.get("key");
 
       if (!env.SETUP_KEY || key !== env.SETUP_KEY) {
-        return new Response("Unauthorized", {
-          status: 401
-        });
+        return new Response("Unauthorized", { status: 401 });
       }
 
-      if (
-        !env.TELEGRAM_BOT_TOKEN ||
-        !env.TELEGRAM_WEBHOOK_SECRET
-      ) {
-        return new Response(
-          "Missing Telegram configuration.",
-          { status: 500 }
-        );
+      if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) {
+        return new Response("Missing Telegram configuration.", { status: 500 });
       }
 
       const response = await fetch(
         `${TELEGRAM}/bot${env.TELEGRAM_BOT_TOKEN}/setWebhook`,
         {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             url: `${url.origin}/webhook`,
             secret_token: env.TELEGRAM_WEBHOOK_SECRET,
@@ -1650,24 +1457,17 @@ export default {
       );
 
       return new Response(await response.text(), {
-        headers: {
-          "Content-Type": "application/json"
-        }
+        headers: { "Content-Type": "application/json" }
       });
     }
 
-    if (
-      request.method === "POST" &&
-      url.pathname === "/webhook"
-    ) {
+    if (request.method === "POST" && url.pathname === "/webhook") {
       const secret = request.headers.get(
         "X-Telegram-Bot-Api-Secret-Token"
       );
 
       if (secret !== env.TELEGRAM_WEBHOOK_SECRET) {
-        return new Response("Unauthorized", {
-          status: 401
-        });
+        return new Response("Unauthorized", { status: 401 });
       }
 
       let update;
@@ -1675,19 +1475,14 @@ export default {
       try {
         update = await request.json();
       } catch {
-        return new Response("Invalid JSON", {
-          status: 400
-        });
+        return new Response("Invalid JSON", { status: 400 });
       }
 
       await handleCommand(env, update);
-
       return new Response("OK");
     }
 
-    return new Response("Not found", {
-      status: 404
-    });
+    return new Response("Not found", { status: 404 });
   },
 
   async scheduled(event, env, ctx) {
