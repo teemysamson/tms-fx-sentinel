@@ -1,0 +1,26 @@
+name = "tms-fx-sentinel"
+main = "src/index.js"
+compatibility_date = "2026-12-15"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "ALERTS"
+id = "fffe34a923374bf1869edd1f7dd66509"
+
+[[queues.producers]]
+binding = "BACKTEST_QUEUE"
+queue = "tms-fx-sentinel-backtests"
+
+[[queues.consumers]]
+queue = "tms-fx-sentinel-backtests"
+max_batch_size = 1
+max_batch_timeout = 1
+max_retries = 20
+retry_delay = 15
+max_concurrency = 1
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true
