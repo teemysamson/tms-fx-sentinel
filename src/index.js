@@ -3,7 +3,7 @@ const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_9";
+const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_10";
 const TIMEFRAME_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000 };
 
 const CONFIG = {
@@ -111,6 +111,32 @@ function historyCoverage(bars, timeframe) {
     last: candleTime(bars.at(-1)),
     gaps: countDataGaps(bars, timeframe)
   };
+}
+
+// Diagnostic classification only. Strategy gap guards remain deliberately strict.
+function gapDiagnostics(bars, timeframe) {
+  const duration = TIMEFRAME_MS[timeframe];
+  const result = { total: 0, weekend: 0, nonWeekend: 0, largestMinutes: 0 };
+  for (let i = 1; i < bars.length; i++) {
+    const start = candleTime(bars[i - 1]);
+    const end = candleTime(bars[i]);
+    const delta = end - start;
+    if (delta <= duration * 1.5) continue;
+    result.total++;
+    result.largestMinutes = Math.max(result.largestMinutes, Math.round(delta / 60000));
+    let crossesWeekend = false;
+    for (let day = Math.floor(start / 86400000) * 86400000;
+         day <= end; day += 86400000) {
+      const weekday = new Date(day).getUTCDay();
+      if (weekday === 0 || weekday === 6) {
+        crossesWeekend = true;
+        break;
+      }
+    }
+    if (crossesWeekend) result.weekend++;
+    else result.nonWeekend++;
+  }
+  return result;
 }
 
 // --------------------------------------------------
@@ -930,6 +956,12 @@ function newDiagnostics(h4, h1, m15) {
     trendRejected: 0, structureRejected: 0, sweepRejected: 0,
     displacementRejected: 0, fvgRejected: 0, retestRejected: 0, invalidRisk: 0,
     dataGapWarnings: 0,
+    gapStats: {
+      h4: gapDiagnostics(h4, "4h"),
+      h1: gapDiagnostics(h1, "1h"),
+      m15: gapDiagnostics(m15, "15m")
+    },
+    firstTrend: null, lastTrend: null, trendTransitions: 0,
     trendBullish: 0, trendBearish: 0, trendNeutral: 0, trendUnknown: 0,
     h1Bullish: 0, h1Bearish: 0, h1Range: 0, h1Unknown: 0,
     alignedTrendStructure: 0,
@@ -953,7 +985,11 @@ function countSetupRejection(diagnostics, setup) {
   else if (setup.stage === "RISK") diagnostics.invalidRisk++;
 }
 
-function recordDiagnostics(d, setup) {
+function recordDiagnostics(d, setup, signalCloseTime) {
+  const trendSnapshot = { direction: setup.trend, time: signalCloseTime };
+  if (!d.firstTrend) d.firstTrend = trendSnapshot;
+  if (d.lastTrend && d.lastTrend.direction !== setup.trend) d.trendTransitions++;
+  d.lastTrend = trendSnapshot;
   if (setup.trend === "BULLISH") d.trendBullish++;
   else if (setup.trend === "BEARISH") d.trendBearish++;
   else if (setup.trend === "NEUTRAL") d.trendNeutral++;
@@ -1035,7 +1071,7 @@ async function backtestSymbol(symbol) {
 
     // One shared strategy evaluation drives both the decision and its diagnostics.
     const setup = evaluateSetup(h4History, h1History, m15History);
-    recordDiagnostics(diagnostics, setup);
+    recordDiagnostics(diagnostics, setup, signalCloseTime);
     if (setup.side === "WAIT") {
       countSetupRejection(diagnostics, setup);
       continue;
@@ -1162,8 +1198,17 @@ function backtestReport(result) {
     `Bars evaluated: ${d.evaluated}`,
     `Insufficient history: ${d.insufficientHistory}`,
     `Bars skipped during open trade: ${d.skippedDuringTrade}`,
-    `Signal contexts containing data gaps: ${d.dataGapWarnings}`, "",
+    `Signal contexts with any >1.5-candle interval (same gap may recur): ${d.dataGapWarnings}`,
+    "DATA GAP CLASSIFICATION — WHOLE LOADED WINDOW",
+    ...["h4", "h1", "m15"].map(tf => {
+      const g = d.gapStats[tf];
+      return `${tf.toUpperCase()}: ${g.total} intervals; ${g.weekend} cross weekends; ${g.nonWeekend} do not cross weekends; largest ${g.largestMinutes} minutes`;
+    }),
+    "Non-weekend intervals need review; they are not automatically missing candles.", "",
     "H4 TREND DISTRIBUTION",
+    `First evaluated trend: ${d.firstTrend ? d.firstTrend.direction + " (" + formatTime(d.firstTrend.time) + ")" : "N/A"}`,
+    `Last evaluated trend: ${d.lastTrend ? d.lastTrend.direction + " (" + formatTime(d.lastTrend.time) + ")" : "N/A"}`,
+    `Trend direction transitions: ${d.trendTransitions}`,
     `Bullish: ${d.trendBullish}`, `Bearish: ${d.trendBearish}`,
     `Neutral: ${d.trendNeutral}`, `Unknown: ${d.trendUnknown}`, "",
     "H1 STRUCTURE DISTRIBUTION",
