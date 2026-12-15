@@ -3,7 +3,7 @@ const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_7";
+const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_8";
 const TIMEFRAME_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000 };
 
 const CONFIG = {
@@ -95,27 +95,22 @@ function validOHLC(bar) {
     bar.low <= Math.min(bar.open, bar.close);
 }
 
-function historyCoverage(bars, timeframe) {
-  if (!bars.length) return { first: 0, last: 0, gaps: 0, expected: 0 };
+function countDataGaps(bars, timeframe, fromIndex = 0, toIndex = bars.length - 1) {
   const duration = TIMEFRAME_MS[timeframe];
   let gaps = 0;
-  for (let i = 1; i < bars.length; i++) {
+  for (let i = Math.max(1, fromIndex + 1); i <= Math.min(toIndex, bars.length - 1); i++) {
     if (candleTime(bars[i]) - candleTime(bars[i - 1]) > duration * 1.5) gaps++;
   }
+  return gaps;
+}
+
+function historyCoverage(bars, timeframe) {
+  if (!bars.length) return { first: 0, last: 0, gaps: 0 };
   return {
     first: candleTime(bars[0]),
     last: candleTime(bars.at(-1)),
-    gaps,
-    expected: Math.max(0, Math.floor((candleTime(bars.at(-1)) - candleTime(bars[0])) / duration) + 1)
+    gaps: countDataGaps(bars, timeframe)
   };
-}
-
-function hasLargeGap(bars, timeframe, fromIndex = 0, toIndex = bars.length - 1) {
-  const duration = TIMEFRAME_MS[timeframe];
-  for (let i = Math.max(1, fromIndex + 1); i <= Math.min(toIndex, bars.length - 1); i++) {
-    if (candleTime(bars[i]) - candleTime(bars[i - 1]) > duration * 1.5) return true;
-  }
-  return false;
 }
 
 // --------------------------------------------------
@@ -190,13 +185,22 @@ async function saveUser(env, chatId, user) {
 
 async function listSubscribers(env) {
   if (!hasKV(env)) return [];
-  const result = await env.ALERTS.list({ prefix: "user:", limit: 1000 });
   const subscribers = [];
-  for (const key of result.keys || []) {
-    const chatId = key.name.slice(5);
-    const user = await getUser(env, chatId);
-    if (user?.notifications === true) subscribers.push({ chatId, user });
-  }
+  let cursor = undefined;
+  do {
+    const options = { prefix: "user:", limit: 1000 };
+    if (cursor) options.cursor = cursor;
+    const page = await env.ALERTS.list(options);
+    for (const key of page.keys || []) {
+      const chatId = key.name.slice(5);
+      const user = await getUser(env, chatId);
+      if (user?.notifications === true) subscribers.push({ chatId, user });
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+    if (!page.list_complete && !cursor) {
+      throw new Error("KV subscriber listing returned an incomplete page without a cursor.");
+    }
+  } while (cursor);
   return subscribers;
 }
 
@@ -222,12 +226,16 @@ async function releaseLock(env, name) {
   catch (error) { console.error("Lock release failed:", errorText(error)); }
 }
 
+async function isUpdateProcessed(env, updateId) {
+  if (!hasKV(env) || updateId == null) return false;
+  return !!(await getKV(env, `update:${updateId}`));
+}
+
 async function markUpdateProcessed(env, updateId) {
-  if (!hasKV(env) || updateId == null) return true;
-  const key = `update:${updateId}`;
-  if (await getKV(env, key)) return false;
-  await putKV(env, key, "1", { expirationTtl: CONFIG.updateDedupSeconds });
-  return true;
+  if (!hasKV(env) || updateId == null) return;
+  await putKV(env, `update:${updateId}`, "1", {
+    expirationTtl: CONFIG.updateDedupSeconds
+  });
 }
 
 // --------------------------------------------------
@@ -431,8 +439,12 @@ async function runScheduled(env) {
             !user.alertedEvents.includes(key)) {
           if (await notifyUser(env, chatId, calendarMessage(event))) user.alertedEvents.push(key);
         }
-        if (released && !user.releasedEvents.includes(key)) {
-          if (await notifyUser(env, chatId, calendarMessage(event))) user.releasedEvents.push(key);
+        if (released && !user.eventSeen.includes(key) &&
+            !user.releasedEvents.includes(key)) {
+          if (await notifyUser(env, chatId, calendarMessage(event))) {
+            user.eventSeen.push(key);
+            user.releasedEvents.push(key);
+          }
         }
       }
       user.newsSeen = uniqueList(user.newsSeen);
@@ -514,10 +526,20 @@ function atr(bars, period = 14) {
   return recent.reduce((a, b) => a + b, 0) / period;
 }
 
-function findSwings(bars, strength = 2) {
+function findSwings(bars, strength = 2, timeframe = null) {
   const highs = [], lows = [];
+  const duration = timeframe ? TIMEFRAME_MS[timeframe] : null;
   for (let i = strength; i < bars.length - strength; i++) {
-    let isHigh = true, isLow = true;
+    let isHigh = true, isLow = true, continuous = true;
+    if (duration) {
+      for (let k = i - strength + 1; k <= i + strength; k++) {
+        if (candleTime(bars[k]) - candleTime(bars[k - 1]) > duration * 1.5) {
+          continuous = false;
+          break;
+        }
+      }
+    }
+    if (!continuous) continue;
     for (let j = 1; j <= strength; j++) {
       if (bars[i].high <= bars[i - j].high || bars[i].high <= bars[i + j].high) isHigh = false;
       if (bars[i].low >= bars[i - j].low || bars[i].low >= bars[i + j].low) isLow = false;
@@ -539,18 +561,25 @@ function getStructure(bars) {
   let latestBreak = null;
   const start = Math.max(5, bars.length - 10);
   for (let i = start; i < bars.length; i++) {
-    const swings = findSwings(bars.slice(0, i), 2);
     const candle = bars[i], previous = bars[i - 1];
+    if (candleTime(candle) - candleTime(previous) > TIMEFRAME_MS["1h"] * 1.5) continue;
+    const swings = findSwings(bars.slice(0, i), 2, "1h");
     const lastHigh = swings.highs.at(-1), lastLow = swings.lows.at(-1);
-    if (lastHigh && previous.close <= lastHigh.price && candle.close > lastHigh.price) {
+    const highPathContinuous = lastHigh &&
+      countDataGaps(bars, "1h", lastHigh.index, i) === 0;
+    const lowPathContinuous = lastLow &&
+      countDataGaps(bars, "1h", lastLow.index, i) === 0;
+    if (highPathContinuous && previous.close <= lastHigh.price &&
+        candle.close > lastHigh.price) {
       latestBreak = { direction: "BULLISH", level: lastHigh.price, index: i, type: "BOS" };
     }
-    if (lastLow && previous.close >= lastLow.price && candle.close < lastLow.price) {
+    if (lowPathContinuous && previous.close >= lastLow.price &&
+        candle.close < lastLow.price) {
       latestBreak = { direction: "BEARISH", level: lastLow.price, index: i, type: "BOS" };
     }
   }
   if (latestBreak) return latestBreak;
-  const swings = findSwings(bars, 2);
+  const swings = findSwings(bars, 2, "1h");
   if (swings.highs.length < 2 || swings.lows.length < 2) {
     return { direction: "UNKNOWN", reason: "Insufficient confirmed swings" };
   }
@@ -578,13 +607,15 @@ function detectLiquiditySweep(bars) {
   // This avoids selecting an older favourable sweep while ignoring newer liquidity.
   for (let i = bars.length - 1; i >= start; i--) {
     const candle = bars[i];
-    const swings = findSwings(bars.slice(0, i), 2);
+    const swings = findSwings(bars.slice(0, i), 2, "1h");
     const recentHighs = swings.highs.slice(-CONFIG.sweepSwingLookback);
     const recentLows = swings.lows.slice(-CONFIG.sweepSwingLookback);
     const sweptHigh = recentHighs.filter(s => candle.high > s.price && candle.close < s.price).at(-1);
     const sweptLow = recentLows.filter(s => candle.low < s.price && candle.close > s.price).at(-1);
     const ageBars = bars.length - 1 - i;
     if (ageBars > CONFIG.maxSweepAgeH1) continue;
+    // A later missing H1 interval makes the sweep's freshness uncertain.
+    if (countDataGaps(bars, "1h", i, bars.length - 1) > 0) continue;
     const common = {
       index: i, time: candleTime(candle), ageBars,
       candleHigh: candle.high, candleLow: candle.low, candleClose: candle.close
@@ -663,6 +694,9 @@ function findFVGCreatedByDisplacement(bars, displacementIndex, side) {
   const first = bars[displacementIndex - 1];
   const middle = bars[displacementIndex];
   const third = bars[displacementIndex + 1];
+  const duration = TIMEFRAME_MS["15m"];
+  if (candleTime(middle) - candleTime(first) > duration * 1.5 ||
+      candleTime(third) - candleTime(middle) > duration * 1.5) return null;
   if (!isDisplacementAt(bars, displacementIndex, side)) return null;
   if (side === "BUY") {
     const low = first.high, high = third.low;
@@ -707,6 +741,9 @@ function findFVGRetest(bars, side, sweep) {
     sawFVG = true;
     if (fvg.createdTime < sweepCloseTime) continue;
     if (retestIndex <= fvg.confirmationIndex) continue;
+    // If candles are missing after FVG confirmation, an earlier mitigation
+    // may have occurred unseen; do not label the current candle a valid retest.
+    if (countDataGaps(bars, "15m", fvg.confirmationIndex, retestIndex) > 0) continue;
     const touched = retest.low <= fvg.high && retest.high >= fvg.low;
     if (!touched) continue;
     if (side === "BUY") {
@@ -892,7 +929,7 @@ function newDiagnostics(h4, h1, m15) {
     evaluated: 0, insufficientHistory: 0, skippedDuringTrade: 0,
     trendRejected: 0, structureRejected: 0, sweepRejected: 0,
     displacementRejected: 0, fvgRejected: 0, retestRejected: 0, invalidRisk: 0,
-    dataGapRejected: 0,
+    dataGapWarnings: 0,
     trendBullish: 0, trendBearish: 0, trendNeutral: 0, trendUnknown: 0,
     h1Bullish: 0, h1Bearish: 0, h1Range: 0, h1Unknown: 0,
     alignedTrendStructure: 0,
@@ -962,7 +999,7 @@ async function backtestSymbol(symbol) {
     return { symbol, error: "Not enough valid historical candles.", diagnostics };
   }
 
-  let wins = 0, losses = 0, unresolved = 0, skipped = 0;
+  let wins = 0, losses = 0, unresolved = 0, unresolvedGap = 0, unresolvedEnd = 0, skipped = 0;
   let netR = 0, grossWinR = 0, grossLossR = 0, equity = 0, peak = 0, maxDrawdown = 0;
   let lastExitIndex = -1;
   const trades = [];
@@ -985,17 +1022,16 @@ async function backtestSymbol(symbol) {
     }
     diagnostics.evaluated++;
 
-    // Do not score a setup if a data hole occurs in the recent signal context.
-    // A gap elsewhere in the full downloaded history is reported, not silently hidden.
+    // Gaps are reported, not used as a blanket rejection. Swing and FVG
+    // detection separately require contiguous candles where adjacency matters.
     const recentH4Start = Math.max(0, h4History.length - 12);
     const recentH1Start = Math.max(0, h1History.length - 15);
     const recentM15Start = Math.max(0, m15History.length - 40);
-    if (hasLargeGap(h4History, "4h", recentH4Start) ||
-        hasLargeGap(h1History, "1h", recentH1Start) ||
-        hasLargeGap(m15History, "15m", recentM15Start)) {
-      diagnostics.dataGapRejected++;
-      continue;
-    }
+    const contextGaps =
+      countDataGaps(h4History, "4h", recentH4Start) +
+      countDataGaps(h1History, "1h", recentH1Start) +
+      countDataGaps(m15History, "15m", recentM15Start);
+    if (contextGaps > 0) diagnostics.dataGapWarnings++;
 
     // One shared strategy evaluation drives both the decision and its diagnostics.
     const setup = evaluateSetup(h4History, h1History, m15History);
@@ -1021,11 +1057,14 @@ async function backtestSymbol(symbol) {
       continue;
     }
 
-    let outcome = null, exitIndex = -1, exitPrice = null;
+    let outcome = null, exitIndex = -1, exitPrice = null, gapIndex = -1;
     for (let j = i + 1; j < m15.length; j++) {
       const bar = m15[j];
-      // Avoid assigning a result across a missing M15 interval.
-      if (candleTime(bar) - candleTime(m15[j - 1]) > TIMEFRAME_MS["15m"] * 1.5) break;
+      // A trade crossing a missing interval cannot be scored fairly.
+      if (candleTime(bar) - candleTime(m15[j - 1]) > TIMEFRAME_MS["15m"] * 1.5) {
+        gapIndex = j;
+        break;
+      }
       const hitStop = setup.side === "BUY" ? bar.low <= stop : bar.high >= stop;
       const hitTarget = setup.side === "BUY" ? bar.high >= target : bar.low <= target;
       if (hitStop) {
@@ -1038,10 +1077,21 @@ async function backtestSymbol(symbol) {
 
     if (!outcome) {
       unresolved++;
+      if (gapIndex >= 0) {
+        unresolvedGap++;
+        lastExitIndex = gapIndex;
+        trades.push({
+          side: setup.side, entryTime: setup.signalTime, entry, stop, target,
+          outcome: "UNRESOLVED_GAP", resultR: null,
+          note: "Price path crossed a missing M15 interval; later backtest periods continue."
+        });
+        continue;
+      }
+      unresolvedEnd++;
       lastExitIndex = m15.length - 1;
       trades.push({
         side: setup.side, entryTime: setup.signalTime, entry, stop, target,
-        outcome: "UNRESOLVED", resultR: null
+        outcome: "UNRESOLVED_END", resultR: null
       });
       break;
     }
@@ -1073,7 +1123,7 @@ async function backtestSymbol(symbol) {
   const sweepCount = diagnostics.sweepBullish + diagnostics.sweepBearish + diagnostics.sweepAmbiguous;
   const averageSweepAge = sweepCount ? diagnostics.sweepAgeTotal / sweepCount : 0;
   return {
-    symbol, wins, losses, unresolved, skipped, closedTrades, winRate,
+    symbol, wins, losses, unresolved, unresolvedGap, unresolvedEnd, skipped, closedTrades, winRate,
     profitFactor, netR, expectancy, maxDrawdown, averageSweepAge,
     diagnostics, trades
   };
@@ -1112,7 +1162,7 @@ function backtestReport(result) {
     `Bars evaluated: ${d.evaluated}`,
     `Insufficient history: ${d.insufficientHistory}`,
     `Bars skipped during open trade: ${d.skippedDuringTrade}`,
-    `Data-gap rejections: ${d.dataGapRejected}`, "",
+    `Signal contexts containing data gaps: ${d.dataGapWarnings}`, "",
     "H4 TREND DISTRIBUTION",
     `Bullish: ${d.trendBullish}`, `Bearish: ${d.trendBearish}`,
     `Neutral: ${d.trendNeutral}`, `Unknown: ${d.trendUnknown}`, "",
@@ -1145,7 +1195,10 @@ function backtestReport(result) {
     `BUY setups: ${d.buySetups}`, `SELL setups: ${d.sellSetups}`, "",
     `Closed trades: ${result.closedTrades}`,
     `Wins: ${result.wins}`, `Losses: ${result.losses}`,
-    `Unresolved: ${result.unresolved}`, `Skipped: ${result.skipped}`, "",
+    `Unresolved: ${result.unresolved}`,
+    `Unresolved at data gap: ${result.unresolvedGap}`,
+    `Unresolved at history end: ${result.unresolvedEnd}`,
+    `Skipped: ${result.skipped}`, "",
     `Win rate: ${result.winRate.toFixed(2)}%`,
     `Profit factor: ${result.profitFactor === null ? "N/A" : result.profitFactor.toFixed(2)}`,
     `Net result: ${result.netR.toFixed(2)}R`,
@@ -1156,6 +1209,8 @@ function backtestReport(result) {
     "Exit: First SL or TP touch on subsequent candles.",
     "Same-candle SL/TP: Stop loss first.",
     "Spread/slippage: Not included; historical cost data unavailable.",
+    "History depth: Limited to the provider's available rolling candle window.",
+    "This is not a multi-year or statistically conclusive backtest.",
     "No future candles are used to confirm a setup.",
     "Historical results do not guarantee future performance."
   ].join("\n");
@@ -1276,7 +1331,8 @@ async function handleCommand(env, update) {
         "Completed candles only",
         "Backtest requires a fresh retest on the evaluated candle",
         "Historical trading costs: Not included",
-        "Backtest flags recent data gaps",
+        "History is limited to the provider's rolling candle window",
+        "Backtest reports data gaps and avoids patterns across missing candles",
         "Automatic technical alerts: OFF",
         "Status: Experimental",
         "No automated orders are placed."
@@ -1301,6 +1357,7 @@ async function handleCommand(env, update) {
     } catch (sendError) {
       console.error("Could not send command error:", errorText(sendError));
     }
+    throw error;
   }
 }
 
@@ -1355,12 +1412,23 @@ export default {
         return new Response("Invalid update", { status: 400 });
       }
       try {
-        const isNew = await markUpdateProcessed(env, update.update_id);
-        if (!isNew) return new Response("Duplicate update ignored.");
+        if (await isUpdateProcessed(env, update.update_id)) {
+          return new Response("Duplicate update ignored.");
+        }
       } catch (error) {
-        console.error("Update deduplication unavailable:", errorText(error));
+        console.error("Update deduplication read failed:", errorText(error));
       }
-      await handleCommand(env, update);
+      try {
+        await handleCommand(env, update);
+      } catch (error) {
+        console.error("Webhook command processing failed:", errorText(error));
+        return new Response("Command processing failed; Telegram may retry.", { status: 500 });
+      }
+      try {
+        await markUpdateProcessed(env, update.update_id);
+      } catch (error) {
+        console.error("Update deduplication write failed:", errorText(error));
+      }
       return new Response("OK");
     }
     return new Response("Not found", { status: 404 });
