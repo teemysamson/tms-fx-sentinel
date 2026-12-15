@@ -432,8 +432,11 @@ async function runTechnicalSignalAlerts(env, subscribers) {
     catch (error) { console.error("Technical signal scan failed:", symbol, errorText(error)); continue; }
     if (!message.includes("OPPORTUNITY — WATCH") && !message.includes("CONFIRMED BUY SETUP") &&
         !message.includes("CONFIRMED SELL SETUP")) continue;
-    const bucket = Math.floor(Date.now() / TIMEFRAME_MS["15m"]);
-    const signature = `${symbol}:${bucket}:${message.split("\n").slice(1, 10).join("|")}`;
+    const signatureParts = message.split("\n").filter(line =>
+      line.includes("OPPORTUNITY — WATCH") || line.includes("CONFIRMED BUY SETUP") ||
+      line.includes("CONFIRMED SELL SETUP") || line.startsWith("H1 liquidity sweep:") ||
+      line.startsWith("M15 stage:") || line.startsWith("Entry:"));
+    const signature = `${symbol}:${signatureParts.join("|")}`;
     for (const target of targets) {
       const user = target.user; user.signalSeen ||= [];
       if (user.signalSeen.includes(signature)) continue;
@@ -894,6 +897,7 @@ function createSetup(h4, h1, m15) { return evaluateSetup(h4, h1, m15); }
 function getOpportunity(setup) {
   if (setup.side === "BUY" || setup.side === "SELL") return { status: "CONFIRMED", side: setup.side, reason: setup.reason };
   if ((setup.trend === "BULLISH" || setup.trend === "BEARISH") && setup.structure?.direction === setup.trend) {
+    if (setup.stage === "RISK") return { status: "NO_BIAS", side: "WAIT", reason: "Risk validation failed. No trade is permitted." };
     const side = setup.trend === "BULLISH" ? "BUY" : "SELL";
     let reason = setup.reason || "Waiting for confirmation.";
     if (setup.stage === "SWEEP") reason = setup.sweep
