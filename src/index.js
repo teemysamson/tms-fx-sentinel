@@ -4,13 +4,19 @@ const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_HISTORICAL_DIAGNOSTICS_3";
+
+const STRATEGY_VERSION = "TMS_V1_HISTORICAL_DIAGNOSTICS_4";
 
 const TIMEFRAME_MS = {
   "15m": 900000,
   "1h": 3600000,
   "4h": 14400000
 };
+
+// Sweep settings
+const SWEEP_LOOKBACK_H1 = 12;
+const SWEEP_SWING_LOOKBACK = 10;
+const MAX_SWEEP_AGE_H1 = 12;
 
 async function fetchJSON(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(12000) });
@@ -538,32 +544,48 @@ function getStructure(bars) {
   return { direction: "RANGE", high: latestHigh, low: latestLow, type: "RANGING" };
 }
 
-// LIQUIDITY SWEEP DETECTION — DIAGNOSTICS 3
+// LIQUIDITY SWEEP DETECTION — V4
 
 function detectLiquiditySweep(bars) {
   if (!Array.isArray(bars) || bars.length < 20) return null;
 
-  const start = Math.max(10, bars.length - 5);
+  // Search the latest 12 completed H1 candles.
+  // The newest qualifying sweep takes priority.
+  const start = Math.max(10, bars.length - SWEEP_LOOKBACK_H1);
 
   for (let i = bars.length - 1; i >= start; i--) {
-    const swings = findSwings(bars.slice(0, i), 2);
     const candle = bars[i];
+    const swings = findSwings(bars.slice(0, i), 2);
 
-    const sweptHigh = swings.highs
-      .slice(-5)
+    // Only consider the most recent confirmed swing levels.
+    const recentHighs = swings.highs.slice(-SWEEP_SWING_LOOKBACK);
+    const recentLows = swings.lows.slice(-SWEEP_SWING_LOOKBACK);
+
+    const sweptHigh = recentHighs
       .filter(s => candle.high > s.price && candle.close < s.price)
       .at(-1);
 
-    const sweptLow = swings.lows
-      .slice(-5)
+    const sweptLow = recentLows
       .filter(s => candle.low < s.price && candle.close > s.price)
       .at(-1);
 
-    // A candle that sweeps both sides is ambiguous.
-    // Do not arbitrarily classify it as bullish or bearish.
+    const ageBars = bars.length - 1 - i;
 
+    if (ageBars > MAX_SWEEP_AGE_H1) continue;
+
+    const common = {
+      index: i,
+      time: candleTime(candle),
+      ageBars,
+      candleHigh: candle.high,
+      candleLow: candle.low,
+      candleClose: candle.close
+    };
+
+    // A candle sweeping both sides is ambiguous.
     if (sweptHigh && sweptLow) {
       return {
+        ...common,
         direction: "AMBIGUOUS",
         sweptHigh: true,
         sweptLow: true,
@@ -571,34 +593,51 @@ function detectLiquiditySweep(bars) {
         lowLevel: sweptLow.price,
         highExtreme: candle.high,
         lowExtreme: candle.low,
-        index: i
+        reason: "Both liquidity sides swept by the same candle."
       };
     }
 
+    // Sell-side liquidity sweep: bullish reversal candidate.
     if (sweptLow) {
       return {
+        ...common,
         direction: "BULLISH",
         sweptHigh: false,
         sweptLow: true,
         level: sweptLow.price,
         extreme: candle.low,
-        index: i
+        reason: "Previous swing low swept and candle closed back above."
       };
     }
 
+    // Buy-side liquidity sweep: bearish reversal candidate.
     if (sweptHigh) {
       return {
+        ...common,
         direction: "BEARISH",
         sweptHigh: true,
         sweptLow: false,
         level: sweptHigh.price,
         extreme: candle.high,
-        index: i
+        reason: "Previous swing high swept and candle closed back below."
       };
     }
   }
 
   return null;
+}
+
+// Require the M15 confirmation candle to begin after the H1 sweep candle
+// has closed. This prevents a signal from using a sweep that has not yet
+// completed at the time of the M15 confirmation.
+
+function isM15AfterSweep(m15, sweep) {
+  if (!Array.isArray(m15) || !m15.length || !sweep?.time) return false;
+
+  const latestM15 = m15.at(-1);
+  const latestM15Open = candleTime(latestM15);
+
+  return latestM15Open >= sweep.time + TIMEFRAME_MS["1h"];
 }
 
 function hasDisplacement(bars, side) {
@@ -714,6 +753,18 @@ function createSetup(h4, h1, m15) {
     };
   }
 
+  if (!isM15AfterSweep(m15, sweep)) {
+    return {
+      side: "WAIT",
+      trend,
+      structure,
+      sweep,
+      displacement: false,
+      fvg: null,
+      reason: "M15 confirmation candle did not begin after the H1 sweep candle closed."
+    };
+  }
+
   const displacement = hasDisplacement(m15, side);
   const fvg = displacement ? detectFVG(m15, side) : null;
 
@@ -781,6 +832,9 @@ async function analyzeMarket(symbol) {
         `H1: ${setup.structure.direction}`,
         `H1 structure type: ${setup.structure.type || "Not confirmed"}`,
         `Sweep: ${setup.sweep?.direction || "Not detected"}`,
+        `Sweep age: ${setup.sweep ? setup.sweep.ageBars + " H1 bars" : "N/A"}`,
+        `Sweep level: ${setup.sweep?.level != null ? num(setup.sweep.level, d) : "N/A"}`,
+        `Sweep time: ${setup.sweep?.time ? formatTime(setup.sweep.time) : "N/A"}`,
         `M15 displacement: ${setup.displacement ? "Yes" : "No"}`,
         `M15 FVG: ${setup.fvg ? "Yes" : "No"}`,
         "",
@@ -796,6 +850,8 @@ async function analyzeMarket(symbol) {
       `H1 structure: ${setup.structure.direction}`,
       `H1 structure type: ${setup.structure.type || "Not specified"}`,
       `H1 sweep: ${setup.sweep.direction}`,
+      `Sweep age: ${setup.sweep.ageBars} H1 bars`,
+      `Sweep time: ${formatTime(setup.sweep.time)}`,
       `FVG: ${setup.fvg.low.toFixed(d)} - ${setup.fvg.high.toFixed(d)}`,
       `Entry: ${setup.entry.toFixed(d)}`,
       `Stop loss: ${setup.stop.toFixed(d)}`,
@@ -856,6 +912,7 @@ async function backtestSymbol(symbol) {
     trendRejected: 0,
     structureRejected: 0,
     sweepRejected: 0,
+    sweepTimingRejected: 0,
     displacementRejected: 0,
     fvgRejected: 0,
     invalidRisk: 0,
@@ -876,6 +933,9 @@ async function backtestSymbol(symbol) {
     sweepBearish: 0,
     sweepAmbiguous: 0,
     sweepNone: 0,
+
+    sweepAgeTotal: 0,
+    sweepAgeMax: 0,
 
     alignedBullishSweep: 0,
     alignedBullishOppositeSweep: 0,
@@ -953,6 +1013,14 @@ async function backtestSymbol(symbol) {
     else if (sweep?.direction === "AMBIGUOUS") diagnostics.sweepAmbiguous++;
     else diagnostics.sweepNone++;
 
+    if (sweep) {
+      diagnostics.sweepAgeTotal += sweep.ageBars;
+      diagnostics.sweepAgeMax = Math.max(
+        diagnostics.sweepAgeMax,
+        sweep.ageBars
+      );
+    }
+
     if (trend !== "BULLISH" && trend !== "BEARISH") {
       diagnostics.trendRejected++;
       continue;
@@ -964,8 +1032,6 @@ async function backtestSymbol(symbol) {
     }
 
     diagnostics.alignedTrendStructure++;
-
-    // Record the sweep breakdown specifically within aligned bars.
 
     if (trend === "BULLISH") {
       if (sweep?.direction === "BULLISH") {
@@ -991,8 +1057,17 @@ async function backtestSymbol(symbol) {
       }
     }
 
+    // The most recent qualifying sweep must agree with the trend.
+    // Do not fall back to an older sweep when a newer opposite sweep exists.
+
     if (sweep?.direction !== trend) {
       diagnostics.sweepRejected++;
+      continue;
+    }
+
+    // Do not use an M15 candle that began before the H1 sweep candle closed.
+    if (!isM15AfterSweep(m15History, sweep)) {
+      diagnostics.sweepTimingRejected++;
       continue;
     }
 
@@ -1105,6 +1180,18 @@ async function backtestSymbol(symbol) {
 
   const expectancy = closedTrades ? netR / closedTrades : 0;
 
+  const averageSweepAge = (
+    diagnostics.sweepBullish +
+    diagnostics.sweepBearish +
+    diagnostics.sweepAmbiguous
+  ) > 0
+    ? diagnostics.sweepAgeTotal / (
+      diagnostics.sweepBullish +
+      diagnostics.sweepBearish +
+      diagnostics.sweepAmbiguous
+    )
+    : 0;
+
   return {
     symbol,
     wins,
@@ -1117,6 +1204,7 @@ async function backtestSymbol(symbol) {
     netR,
     expectancy,
     maxDrawdown,
+    averageSweepAge,
     diagnostics,
     trades
   };
@@ -1168,6 +1256,8 @@ function backtestReport(result) {
     `Bearish sweeps: ${d.sweepBearish}`,
     `Ambiguous both-side sweeps: ${d.sweepAmbiguous}`,
     `No sweep: ${d.sweepNone}`,
+    `Maximum sweep age: ${d.sweepAgeMax} H1 bars`,
+    `Average sweep age: ${result.averageSweepAge.toFixed(2)} H1 bars`,
     "",
     "SWEEPS DURING BULLISH ALIGNMENT",
     `Correct bullish sweeps: ${d.alignedBullishSweep}`,
@@ -1182,6 +1272,7 @@ function backtestReport(result) {
     `No sweep: ${d.alignedBearishNoSweep}`,
     "",
     `Sweep rejected: ${d.sweepRejected}`,
+    `Sweep timing rejected: ${d.sweepTimingRejected}`,
     `Displacement rejected: ${d.displacementRejected}`,
     `FVG rejected: ${d.fvgRejected}`,
     `Invalid risk: ${d.invalidRisk}`,
@@ -1392,8 +1483,11 @@ async function handleCommand(env, update) {
         "H4: Trend filter",
         "H1: Structure and liquidity sweep",
         "M15: Displacement and FVG retest",
+        "H1 sweep search: 12 completed candles",
+        "H1 sweep freshness: Maximum 12 bars",
+        "M15 confirmation: Must follow completed H1 sweep",
         "Risk/reward: 1:2",
-        "Historical diagnostics: UPDATED",
+        "Historical diagnostics: V4",
         "Automatic technical alerts: OFF",
         "Status: Experimental",
         "No automated orders are placed."
