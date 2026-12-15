@@ -6,7 +6,7 @@ const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
 
-const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_5";
+const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_6";
 
 const TIMEFRAME_MS = {
   "15m": 900000,
@@ -28,7 +28,10 @@ const CONFIG = {
   notificationLockSeconds: 240,
   updateDedupSeconds: 86400,
   scheduledLockSeconds: 240,
-  maxTelegramLength: 3800
+  maxTelegramLength: 3500,
+  minimumH4: 110,
+  minimumH1: 40,
+  minimumM15: 45
 };
 
 // --------------------------------------------------
@@ -55,7 +58,10 @@ async function fetchJSON(url, options = {}) {
 function asTimestamp(value) {
   if (value == null || value === "") return 0;
 
-  if (typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()))) {
+  if (
+    typeof value === "number" ||
+    (typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()))
+  ) {
     const n = Number(value);
     if (!Number.isFinite(n)) return 0;
     return n < 1e12 ? n * 1000 : n;
@@ -89,11 +95,6 @@ function digitsFor(symbol) {
   return symbol === "XAUUSD" ? 2 : symbol.includes("JPY") ? 3 : 5;
 }
 
-function sleepSafeNumber(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
 function uniqueList(list, max = 300) {
   return [...new Set((Array.isArray(list) ? list : []).filter(Boolean))].slice(-max);
 }
@@ -107,6 +108,51 @@ function jsonResponse(data, status = 200) {
     status,
     headers: { "Content-Type": "application/json" }
   });
+}
+
+function validOHLC(bar) {
+  return [
+    bar.open,
+    bar.high,
+    bar.low,
+    bar.close
+  ].every(Number.isFinite) &&
+    bar.open > 0 &&
+    bar.high >= bar.low &&
+    bar.high >= Math.max(bar.open, bar.close) &&
+    bar.low <= Math.min(bar.open, bar.close);
+}
+
+function historyCoverage(bars, timeframe) {
+  if (!bars.length) {
+    return {
+      first: 0,
+      last: 0,
+      gaps: 0,
+      expected: 0
+    };
+  }
+
+  const duration = TIMEFRAME_MS[timeframe];
+  let gaps = 0;
+
+  for (let i = 1; i < bars.length; i++) {
+    const difference = candleTime(bars[i]) - candleTime(bars[i - 1]);
+
+    if (difference > duration * 1.5) gaps++;
+  }
+
+  return {
+    first: candleTime(bars[0]),
+    last: candleTime(bars[bars.length - 1]),
+    gaps,
+    expected: Math.max(
+      0,
+      Math.floor(
+        (candleTime(bars.at(-1)) - candleTime(bars[0])) / duration
+      ) + 1
+    )
+  };
 }
 
 // --------------------------------------------------
@@ -126,7 +172,9 @@ async function telegramCall(token, method, body) {
   const result = await response.json().catch(() => null);
 
   if (!response.ok || !result?.ok) {
-    throw new Error(`Telegram ${method} failed: ${result?.description || response.status}`);
+    throw new Error(
+      `Telegram ${method} failed: ${result?.description || response.status}`
+    );
   }
 
   return result;
@@ -194,7 +242,11 @@ async function saveUser(env, chatId, user) {
 async function listSubscribers(env) {
   if (!hasKV(env)) return [];
 
-  const result = await env.ALERTS.list({ prefix: "user:", limit: 1000 });
+  const result = await env.ALERTS.list({
+    prefix: "user:",
+    limit: 1000
+  });
+
   const subscribers = [];
 
   for (const key of result.keys || []) {
@@ -220,15 +272,19 @@ async function acquireBestEffortLock(env, name, ttlSeconds) {
     if (Number.isFinite(expires) && expires > Date.now()) return false;
   }
 
-  await putKV(env, key, String(Date.now() + ttlSeconds * 1000), {
-    expirationTtl: ttlSeconds + 30
-  });
+  await putKV(
+    env,
+    key,
+    String(Date.now() + ttlSeconds * 1000),
+    { expirationTtl: ttlSeconds + 30 }
+  );
 
   return true;
 }
 
 async function releaseLock(env, name) {
   if (!hasKV(env)) return;
+
   try {
     await env.ALERTS.delete(`lock:${name}`);
   } catch (error) {
@@ -258,7 +314,9 @@ async function markUpdateProcessed(env, updateId) {
 async function getQuotes(symbols = SYMBOLS) {
   const params = new URLSearchParams();
 
-  for (const symbol of symbols) params.append("symbols", symbol);
+  for (const symbol of symbols) {
+    params.append("symbols", symbol);
+  }
 
   const data = await fetchJSON(`${API}/latest?${params}`);
 
@@ -377,7 +435,9 @@ async function getCalendar() {
 }
 
 function eventTime(event) {
-  return asTimestamp(event?.time ?? event?.timestamp ?? event?.date);
+  return asTimestamp(
+    event?.time ?? event?.timestamp ?? event?.date
+  );
 }
 
 function eventKey(event) {
@@ -389,7 +449,9 @@ function eventKey(event) {
 }
 
 function compare(actual, forecast) {
-  if (actual == null || forecast == null) return "Comparison unavailable";
+  if (actual == null || forecast == null) {
+    return "Comparison unavailable";
+  }
 
   const a = Number(actual);
   const f = Number(forecast);
@@ -398,15 +460,20 @@ function compare(actual, forecast) {
     return "Comparison unavailable";
   }
 
-  return a > f ? "Above forecast" :
-    a < f ? "Below forecast" : "In line with forecast";
+  return a > f
+    ? "Above forecast"
+    : a < f
+      ? "Below forecast"
+      : "In line with forecast";
 }
 
 function calendarMessage(event) {
   const released = event.actual != null;
 
   return [
-    released ? "📊 ECONOMIC DATA RELEASED" : "📅 HIGH-IMPACT ECONOMIC EVENT",
+    released
+      ? "📊 ECONOMIC DATA RELEASED"
+      : "📅 HIGH-IMPACT ECONOMIC EVENT",
     "",
     `Event: ${event.name || "Unknown event"}`,
     `Currency/Country: ${event.currency || event.countryCode || "Unknown"}`,
@@ -426,7 +493,10 @@ function calendarMessage(event) {
 
 async function activateNotifications(env, chatId) {
   const user = await getUser(env, chatId) || {};
-  const [news, events] = await Promise.all([getNews(), getCalendar()]);
+  const [news, events] = await Promise.all([
+    getNews(),
+    getCalendar()
+  ]);
 
   user.notifications = true;
   user.newsSeen = uniqueList(news.map(newsKey));
@@ -485,7 +555,10 @@ async function runScheduled(env) {
     let events;
 
     try {
-      [news, events] = await Promise.all([getNews(), getCalendar()]);
+      [news, events] = await Promise.all([
+        getNews(),
+        getCalendar()
+      ]);
     } catch (error) {
       console.error("Scheduled data fetch failed:", errorText(error));
       return;
@@ -503,7 +576,11 @@ async function runScheduled(env) {
         const key = newsKey(item);
 
         if (!user.newsSeen.includes(key)) {
-          const sent = await notifyUser(env, chatId, newsMessage(item));
+          const sent = await notifyUser(
+            env,
+            chatId,
+            newsMessage(item)
+          );
 
           if (sent) user.newsSeen.push(key);
         }
@@ -523,13 +600,21 @@ async function runScheduled(env) {
           timestamp - now <= 30 * 60 * 1000 &&
           !user.alertedEvents.includes(key)
         ) {
-          const sent = await notifyUser(env, chatId, calendarMessage(event));
+          const sent = await notifyUser(
+            env,
+            chatId,
+            calendarMessage(event)
+          );
 
           if (sent) user.alertedEvents.push(key);
         }
 
         if (released && !user.releasedEvents.includes(key)) {
-          const sent = await notifyUser(env, chatId, calendarMessage(event));
+          const sent = await notifyUser(
+            env,
+            chatId,
+            calendarMessage(event)
+          );
 
           if (sent) user.releasedEvents.push(key);
         }
@@ -543,7 +628,11 @@ async function runScheduled(env) {
       try {
         await saveUser(env, chatId, user);
       } catch (error) {
-        console.error("Subscriber KV save failed:", chatId, errorText(error));
+        console.error(
+          "Subscriber KV save failed:",
+          chatId,
+          errorText(error)
+        );
       }
     }
   } finally {
@@ -556,10 +645,15 @@ async function runScheduled(env) {
 // --------------------------------------------------
 
 async function getCandles(symbol, interval, limit = CONFIG.maxCandles) {
-  if (!SYMBOLS.includes(symbol)) throw new Error("Unsupported symbol.");
+  if (!SYMBOLS.includes(symbol)) {
+    throw new Error("Unsupported symbol.");
+  }
 
   const duration = TIMEFRAME_MS[interval];
-  if (!duration) throw new Error("Unsupported timeframe.");
+
+  if (!duration) {
+    throw new Error("Unsupported timeframe.");
+  }
 
   const url =
     `${API}/${symbol}/ohlc?interval=${encodeURIComponent(interval)}&limit=${limit}`;
@@ -570,17 +664,21 @@ async function getCandles(symbol, interval, limit = CONFIG.maxCandles) {
     ? data
     : Array.isArray(data?.bars)
       ? data.bars
-      : Array.isArray(data?.data?.bars)
-        ? data.data.bars
-        : null;
+      : Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data?.data?.bars)
+          ? data.data.bars
+          : null;
 
   if (!raw) {
-    throw new Error(`${symbol} ${interval}: API response has no bars array.`);
+    throw new Error(
+      `${symbol} ${interval}: API response has no bars array.`
+    );
   }
 
   const now = Date.now();
 
-  const bars = raw
+  const normalized = raw
     .filter(b => b && b.isOpen !== true)
     .map(b => ({
       time: b.openTime ?? b.time ?? b.timestamp,
@@ -594,23 +692,14 @@ async function getCandles(symbol, interval, limit = CONFIG.maxCandles) {
 
       if (!t || t + duration > now) return false;
 
-      return [
-        b.open,
-        b.high,
-        b.low,
-        b.close
-      ].every(Number.isFinite) &&
-        b.open > 0 &&
-        b.high >= b.low &&
-        b.high >= Math.max(b.open, b.close) &&
-        b.low <= Math.min(b.open, b.close);
+      return validOHLC(b);
     })
     .sort((a, b) => candleTime(a) - candleTime(b));
 
   const unique = [];
   const seen = new Set();
 
-  for (const bar of bars) {
+  for (const bar of normalized) {
     const key = candleTime(bar);
 
     if (!seen.has(key)) {
@@ -620,7 +709,9 @@ async function getCandles(symbol, interval, limit = CONFIG.maxCandles) {
   }
 
   if (!unique.length) {
-    throw new Error(`${symbol} ${interval}: no valid completed candles.`);
+    throw new Error(
+      `${symbol} ${interval}: no valid completed candles.`
+    );
   }
 
   return unique;
@@ -631,10 +722,15 @@ async function getCandles(symbol, interval, limit = CONFIG.maxCandles) {
 // --------------------------------------------------
 
 function ema(values, period) {
-  if (!Array.isArray(values) || values.length < period) return null;
+  if (!Array.isArray(values) || values.length < period) {
+    return null;
+  }
 
   const k = 2 / (period + 1);
-  let result = values.slice(0, period).reduce((a, b) => a + b, 0) / period;
+
+  let result = values
+    .slice(0, period)
+    .reduce((a, b) => a + b, 0) / period;
 
   for (let i = period; i < values.length; i++) {
     result = values[i] * k + result * (1 - k);
@@ -644,7 +740,9 @@ function ema(values, period) {
 }
 
 function atr(bars, period = 14) {
-  if (!Array.isArray(bars) || bars.length < period + 1) return null;
+  if (!Array.isArray(bars) || bars.length < period + 1) {
+    return null;
+  }
 
   const ranges = [];
 
@@ -660,6 +758,7 @@ function atr(bars, period = 14) {
   }
 
   const recent = ranges.slice(-period);
+
   if (recent.length < period) return null;
 
   return recent.reduce((a, b) => a + b, 0) / period;
@@ -669,7 +768,11 @@ function findSwings(bars, strength = 2) {
   const highs = [];
   const lows = [];
 
-  for (let i = strength; i < bars.length - strength; i++) {
+  for (
+    let i = strength;
+    i < bars.length - strength;
+    i++
+  ) {
     let isHigh = true;
     let isLow = true;
 
@@ -677,16 +780,31 @@ function findSwings(bars, strength = 2) {
       if (
         bars[i].high <= bars[i - j].high ||
         bars[i].high <= bars[i + j].high
-      ) isHigh = false;
+      ) {
+        isHigh = false;
+      }
 
       if (
         bars[i].low >= bars[i - j].low ||
         bars[i].low >= bars[i + j].low
-      ) isLow = false;
+      ) {
+        isLow = false;
+      }
     }
 
-    if (isHigh) highs.push({ index: i, price: bars[i].high });
-    if (isLow) lows.push({ index: i, price: bars[i].low });
+    if (isHigh) {
+      highs.push({
+        index: i,
+        price: bars[i].high
+      });
+    }
+
+    if (isLow) {
+      lows.push({
+        index: i,
+        price: bars[i].low
+      });
+    }
   }
 
   return { highs, lows };
@@ -698,7 +816,10 @@ function findSwings(bars, strength = 2) {
 
 function getStructure(bars) {
   if (!Array.isArray(bars) || bars.length < 10) {
-    return { direction: "UNKNOWN", reason: "Insufficient candles" };
+    return {
+      direction: "UNKNOWN",
+      reason: "Insufficient candles"
+    };
   }
 
   let latestBreak = null;
@@ -743,7 +864,10 @@ function getStructure(bars) {
 
   const swings = findSwings(bars, 2);
 
-  if (swings.highs.length < 2 || swings.lows.length < 2) {
+  if (
+    swings.highs.length < 2 ||
+    swings.lows.length < 2
+  ) {
     return {
       direction: "UNKNOWN",
       reason: "Insufficient confirmed swings"
@@ -755,7 +879,10 @@ function getStructure(bars) {
   const previousLow = swings.lows.at(-2).price;
   const latestLow = swings.lows.at(-1).price;
 
-  if (latestHigh > previousHigh && latestLow > previousLow) {
+  if (
+    latestHigh > previousHigh &&
+    latestLow > previousLow
+  ) {
     return {
       direction: "BULLISH",
       high: latestHigh,
@@ -764,7 +891,10 @@ function getStructure(bars) {
     };
   }
 
-  if (latestHigh < previousHigh && latestLow < previousLow) {
+  if (
+    latestHigh < previousHigh &&
+    latestLow < previousLow
+  ) {
     return {
       direction: "BEARISH",
       high: latestHigh,
@@ -786,23 +916,39 @@ function getStructure(bars) {
 // --------------------------------------------------
 
 function detectLiquiditySweep(bars) {
-  if (!Array.isArray(bars) || bars.length < 20) return null;
+  if (!Array.isArray(bars) || bars.length < 20) {
+    return null;
+  }
 
-  const start = Math.max(10, bars.length - CONFIG.sweepLookbackH1);
+  const start = Math.max(
+    10,
+    bars.length - CONFIG.sweepLookbackH1
+  );
 
   for (let i = bars.length - 1; i >= start; i--) {
     const candle = bars[i];
     const swings = findSwings(bars.slice(0, i), 2);
 
-    const recentHighs = swings.highs.slice(-CONFIG.sweepSwingLookback);
-    const recentLows = swings.lows.slice(-CONFIG.sweepSwingLookback);
+    const recentHighs = swings.highs.slice(
+      -CONFIG.sweepSwingLookback
+    );
+
+    const recentLows = swings.lows.slice(
+      -CONFIG.sweepSwingLookback
+    );
 
     const sweptHigh = recentHighs
-      .filter(s => candle.high > s.price && candle.close < s.price)
+      .filter(s =>
+        candle.high > s.price &&
+        candle.close < s.price
+      )
       .at(-1);
 
     const sweptLow = recentLows
-      .filter(s => candle.low < s.price && candle.close > s.price)
+      .filter(s =>
+        candle.low < s.price &&
+        candle.close > s.price
+      )
       .at(-1);
 
     const ageBars = bars.length - 1 - i;
@@ -869,22 +1015,40 @@ function getTrend(bars) {
   const currentEMA = ema(closes, 100);
   const olderEMA = ema(closes.slice(0, -10), 100);
 
-  if (currentEMA === null || olderEMA === null) return "UNKNOWN";
+  if (
+    currentEMA === null ||
+    olderEMA === null
+  ) {
+    return "UNKNOWN";
+  }
 
   const last = bars.at(-1);
 
-  if (last.close > currentEMA && currentEMA > olderEMA) return "BULLISH";
-  if (last.close < currentEMA && currentEMA < olderEMA) return "BEARISH";
+  if (
+    last.close > currentEMA &&
+    currentEMA > olderEMA
+  ) {
+    return "BULLISH";
+  }
+
+  if (
+    last.close < currentEMA &&
+    currentEMA < olderEMA
+  ) {
+    return "BEARISH";
+  }
 
   return "NEUTRAL";
 }
 
 // --------------------------------------------------
-// M15 DISPLACEMENT AND FVG SEQUENCE
+// M15 DISPLACEMENT AND FVG
 // --------------------------------------------------
 
 function isDisplacementAt(bars, index, side) {
-  if (index < 21 || index >= bars.length) return false;
+  if (index < 20 || index >= bars.length) {
+    return false;
+  }
 
   const candle = bars[index];
   const previous = bars.slice(index - 20, index);
@@ -896,14 +1060,19 @@ function isDisplacementAt(bars, index, side) {
 
   const body = Math.abs(candle.close - candle.open);
 
-  if (!averageBody || body < averageBody * CONFIG.displacementMultiplier) {
+  if (
+    !averageBody ||
+    body < averageBody * CONFIG.displacementMultiplier
+  ) {
     return false;
   }
 
   const range = candle.high - candle.low;
+
   if (range <= 0) return false;
 
   const bodyRatio = body / range;
+
   if (bodyRatio < 0.6) return false;
 
   return side === "BUY"
@@ -911,23 +1080,45 @@ function isDisplacementAt(bars, index, side) {
     : candle.close < candle.open;
 }
 
-function findFVGCreatedByDisplacement(bars, displacementIndex, side) {
-  if (displacementIndex < 2 || displacementIndex >= bars.length) return null;
+// The middle candle is the displacement candle.
+// The third candle confirms the three-candle FVG.
+function findFVGCreatedByDisplacement(
+  bars,
+  displacementIndex,
+  side
+) {
+  if (
+    displacementIndex < 1 ||
+    displacementIndex + 1 >= bars.length
+  ) {
+    return null;
+  }
 
-  const first = bars[displacementIndex - 2];
-  const middle = bars[displacementIndex - 1];
-  const third = bars[displacementIndex];
+  const first = bars[displacementIndex - 1];
+  const middle = bars[displacementIndex];
+  const third = bars[displacementIndex + 1];
+
+  if (!isDisplacementAt(bars, displacementIndex, side)) {
+    return null;
+  }
 
   if (side === "BUY") {
     const low = first.high;
     const high = third.low;
 
-    if (high <= low || middle.close <= middle.open) return null;
+    if (
+      high <= low ||
+      middle.close <= middle.open
+    ) {
+      return null;
+    }
 
     return {
       low,
       high,
-      createdIndex: displacementIndex,
+      displacementIndex,
+      confirmationIndex: displacementIndex + 1,
+      displacementTime: candleTime(middle),
       createdTime: candleTime(third),
       side
     };
@@ -936,34 +1127,81 @@ function findFVGCreatedByDisplacement(bars, displacementIndex, side) {
   const low = third.high;
   const high = first.low;
 
-  if (high <= low || middle.close >= middle.open) return null;
+  if (
+    high <= low ||
+    middle.close >= middle.open
+  ) {
+    return null;
+  }
 
   return {
     low,
     high,
-    createdIndex: displacementIndex,
+    displacementIndex,
+    confirmationIndex: displacementIndex + 1,
+    displacementTime: candleTime(middle),
     createdTime: candleTime(third),
     side
   };
 }
 
 function findFVGRetest(bars, side, sweep) {
-  if (!Array.isArray(bars) || bars.length < 25 || !sweep?.time) {
-    return null;
+  if (
+    !Array.isArray(bars) ||
+    bars.length < 25 ||
+    !sweep?.time
+  ) {
+    return {
+      sequence: null,
+      stage: "DISPLACEMENT",
+      reason: "Insufficient M15 history or missing sweep time."
+    };
   }
 
-  const sweepCloseTime = sweep.time + TIMEFRAME_MS["1h"];
+  const sweepCloseTime =
+    sweep.time + TIMEFRAME_MS["1h"];
+
   const firstEligible = bars.findIndex(
     b => candleTime(b) >= sweepCloseTime
   );
 
-  if (firstEligible < 0) return null;
+  if (firstEligible < 0) {
+    return {
+      sequence: null,
+      stage: "DISPLACEMENT",
+      reason: "No M15 candles after the completed H1 sweep."
+    };
+  }
 
-  const start = Math.max(firstEligible + 2, bars.length - CONFIG.fvgSearchBars);
+  const start = Math.max(
+    firstEligible + 1,
+    bars.length - CONFIG.fvgSearchBars
+  );
 
-  // Search from newest to oldest for a completed displacement/FVG/retest sequence.
-  for (let displacementIndex = bars.length - 2; displacementIndex >= start; displacementIndex--) {
-    if (!isDisplacementAt(bars, displacementIndex, side)) continue;
+  let sawDisplacement = false;
+  let sawFVG = false;
+
+  // Search the newest possible retest first.
+  // A valid setup must retest on the latest candle in this history.
+  const retestIndex = bars.length - 1;
+  const retest = bars[retestIndex];
+
+  for (
+    let displacementIndex = retestIndex - 2;
+    displacementIndex >= start;
+    displacementIndex--
+  ) {
+    if (
+      !isDisplacementAt(
+        bars,
+        displacementIndex,
+        side
+      )
+    ) {
+      continue;
+    }
+
+    sawDisplacement = true;
 
     const fvg = findFVGCreatedByDisplacement(
       bars,
@@ -973,58 +1211,104 @@ function findFVGRetest(bars, side, sweep) {
 
     if (!fvg) continue;
 
-    // The FVG must form after the completed H1 sweep.
+    sawFVG = true;
+
+    // The FVG confirmation must happen after the completed H1 sweep.
     if (fvg.createdTime < sweepCloseTime) continue;
 
-    // A later candle must retest the FVG.
-    for (let retestIndex = bars.length - 1; retestIndex > displacementIndex; retestIndex--) {
-      const candle = bars[retestIndex];
+    // Retest must be strictly later than FVG confirmation.
+    if (retestIndex <= fvg.confirmationIndex) continue;
 
-      if (side === "BUY") {
-        const touched = candle.low <= fvg.high && candle.high >= fvg.low;
-        const held = candle.close > fvg.low;
-        const bullishClose = candle.close > candle.open;
+    const touched =
+      retest.low <= fvg.high &&
+      retest.high >= fvg.low;
 
-        if (touched && held && bullishClose) {
-          return {
+    if (!touched) continue;
+
+    if (side === "BUY") {
+      const held = retest.close > fvg.low;
+      const bullishClose = retest.close > retest.open;
+
+      if (held && bullishClose) {
+        return {
+          sequence: {
             ...fvg,
             retestIndex,
-            retestTime: candleTime(candle),
-            entry: candle.close
-          };
-        }
-      } else {
-        const touched = candle.high >= fvg.low && candle.low <= fvg.high;
-        const held = candle.close < fvg.high;
-        const bearishClose = candle.close < candle.open;
+            retestTime: candleTime(retest),
+            entry: retest.close
+          },
+          stage: "CONFIRMED",
+          reason: "Completed displacement, FVG and later bullish retest."
+        };
+      }
+    } else {
+      const held = retest.close < fvg.high;
+      const bearishClose = retest.close < retest.open;
 
-        if (touched && held && bearishClose) {
-          return {
+      if (held && bearishClose) {
+        return {
+          sequence: {
             ...fvg,
             retestIndex,
-            retestTime: candleTime(candle),
-            entry: candle.close
-          };
-        }
+            retestTime: candleTime(retest),
+            entry: retest.close
+          },
+          stage: "CONFIRMED",
+          reason: "Completed displacement, FVG and later bearish retest."
+        };
       }
     }
   }
 
-  return null;
+  if (!sawDisplacement) {
+    return {
+      sequence: null,
+      stage: "DISPLACEMENT",
+      reason: "No qualifying post-sweep displacement candle."
+    };
+  }
+
+  if (!sawFVG) {
+    return {
+      sequence: null,
+      stage: "FVG",
+      reason: "Displacement found, but no valid FVG was confirmed."
+    };
+  }
+
+  return {
+    sequence: null,
+    stage: "RETEST",
+    reason: "FVG found, but the latest candle did not confirm a later retest."
+  };
 }
 
 // --------------------------------------------------
 // SHARED STRATEGY ENGINE
 // --------------------------------------------------
 
-function createSetup(h4, h1, m15) {
+function evaluateSetup(h4, h1, m15) {
+  const base = {
+    side: "WAIT",
+    trend: "UNKNOWN",
+    structure: {
+      direction: "UNKNOWN",
+      reason: "Not evaluated"
+    },
+    sweep: null,
+    displacement: false,
+    fvg: null,
+    volatility: null,
+    stage: "HISTORY"
+  };
+
   if (
-    h4.length < 110 ||
-    h1.length < 40 ||
-    m15.length < 45
+    h4.length < CONFIG.minimumH4 ||
+    h1.length < CONFIG.minimumH1 ||
+    m15.length < CONFIG.minimumM15
   ) {
     return {
-      side: "WAIT",
+      ...base,
       reason: "Insufficient completed candle history."
     };
   }
@@ -1034,45 +1318,66 @@ function createSetup(h4, h1, m15) {
   const sweep = detectLiquiditySweep(h1);
   const volatility = atr(m15, 14);
 
-  const base = {
-    side: "WAIT",
+  const current = {
+    ...base,
     trend,
     structure,
     sweep,
-    displacement: false,
-    fvg: null,
     volatility
   };
 
   if (!volatility || volatility <= 0) {
-    return { ...base, reason: "M15 volatility unavailable." };
+    return {
+      ...current,
+      stage: "RISK",
+      reason: "M15 volatility unavailable."
+    };
   }
 
-  if (trend !== "BULLISH" && trend !== "BEARISH") {
-    return { ...base, reason: "H4 trend is neutral or unknown." };
+  if (
+    trend !== "BULLISH" &&
+    trend !== "BEARISH"
+  ) {
+    return {
+      ...current,
+      stage: "TREND",
+      reason: "H4 trend is neutral or unknown."
+    };
   }
 
   if (structure.direction !== trend) {
-    return { ...base, reason: "H1 structure does not agree with H4 trend." };
+    return {
+      ...current,
+      stage: "STRUCTURE",
+      reason: "H1 structure does not agree with H4 trend."
+    };
   }
 
   if (!sweep || sweep.direction !== trend) {
     return {
-      ...base,
+      ...current,
+      stage: "SWEEP",
       reason: "No recent H1 liquidity sweep aligned with the trend."
     };
   }
 
   const side = trend === "BULLISH" ? "BUY" : "SELL";
-  const sequence = findFVGRetest(m15, side, sweep);
 
-  if (!sequence) {
+  const result = findFVGRetest(
+    m15,
+    side,
+    sweep
+  );
+
+  if (!result.sequence) {
     return {
-      ...base,
-      reason: "No valid sequence: post-sweep displacement, FVG formation and later FVG retest."
+      ...current,
+      stage: result.stage,
+      reason: result.reason
     };
   }
 
+  const sequence = result.sequence;
   const signalCandle = m15[sequence.retestIndex];
   const entry = sequence.entry;
 
@@ -1081,12 +1386,25 @@ function createSetup(h4, h1, m15) {
     sequence.retestIndex + 1
   );
 
-  const recentLow = Math.min(...recent.map(b => b.low));
-  const recentHigh = Math.max(...recent.map(b => b.high));
+  const recentLow = Math.min(
+    ...recent.map(b => b.low)
+  );
+
+  const recentHigh = Math.max(
+    ...recent.map(b => b.high)
+  );
 
   const stop = side === "BUY"
-    ? Math.min(recentLow, sweep.extreme, sequence.low) - volatility * CONFIG.stopAtrBuffer
-    : Math.max(recentHigh, sweep.extreme, sequence.high) + volatility * CONFIG.stopAtrBuffer;
+    ? Math.min(
+        recentLow,
+        sweep.extreme,
+        sequence.low
+      ) - volatility * CONFIG.stopAtrBuffer
+    : Math.max(
+        recentHigh,
+        sweep.extreme,
+        sequence.high
+      ) + volatility * CONFIG.stopAtrBuffer;
 
   const risk = Math.abs(entry - stop);
 
@@ -1096,10 +1414,10 @@ function createSetup(h4, h1, m15) {
     risk > volatility * CONFIG.maxRiskAtr
   ) {
     return {
-      ...base,
-      side: "WAIT",
+      ...current,
       displacement: true,
       fvg: sequence,
+      stage: "RISK",
       reason: "Risk validation failed."
     };
   }
@@ -1121,8 +1439,13 @@ function createSetup(h4, h1, m15) {
     risk,
     volatility,
     signalTime: candleTime(signalCandle),
+    stage: "CONFIRMED",
     reason: "All strategy conditions passed."
   };
+}
+
+function createSetup(h4, h1, m15) {
+  return evaluateSetup(h4, h1, m15);
 }
 
 // --------------------------------------------------
@@ -1163,11 +1486,12 @@ async function analyzeMarket(symbol) {
       return [
         `📊 TMS FX SENTINEL — ${symbol}`,
         `Engine: ${STRATEGY_VERSION}`,
-        `H4: ${setup.trend || "UNKNOWN"}`,
+        `H4: ${setup.trend}`,
         `H1: ${setup.structure?.direction || "UNKNOWN"}`,
         `H1 structure type: ${setup.structure?.type || "Not confirmed"}`,
         `Sweep: ${setup.sweep?.direction || "Not detected"}`,
         `Sweep age: ${setup.sweep ? setup.sweep.ageBars + " H1 bars" : "N/A"}`,
+        `M15 stage: ${setup.stage}`,
         `M15 displacement/FVG/retest: ${setup.displacement ? "Confirmed" : "Not confirmed"}`,
         "",
         "⏸️ DECISION: WAIT",
@@ -1185,6 +1509,8 @@ async function analyzeMarket(symbol) {
       `H1 sweep: ${setup.sweep.direction}`,
       `Sweep age: ${setup.sweep.ageBars} H1 bars`,
       `Sweep time: ${formatTime(setup.sweep.time)}`,
+      `Displacement time: ${formatTime(setup.fvg.displacementTime)}`,
+      `FVG confirmation: ${formatTime(setup.fvg.createdTime)}`,
       `FVG zone: ${num(setup.fvg.low, d)} - ${num(setup.fvg.high, d)}`,
       `Retest time: ${formatTime(setup.fvg.retestTime)}`,
       `Entry: ${num(setup.entry, d)}`,
@@ -1205,11 +1531,7 @@ async function scanAllMarkets() {
   const results = [];
 
   for (const symbol of SYMBOLS) {
-    try {
-      results.push(await analyzeMarket(symbol));
-    } catch (error) {
-      results.push(`⚠️ ${symbol}: ${errorText(error)}`);
-    }
+    results.push(await analyzeMarket(symbol));
   }
 
   return [
@@ -1242,13 +1564,22 @@ function newDiagnostics(h4, h1, m15) {
     h4Candles: h4.length,
     h1Candles: h1.length,
     m15Candles: m15.length,
+
+    h4Coverage: historyCoverage(h4, "4h"),
+    h1Coverage: historyCoverage(h1, "1h"),
+    m15Coverage: historyCoverage(m15, "15m"),
+
     evaluated: 0,
     insufficientHistory: 0,
+    skippedDuringTrade: 0,
 
     trendRejected: 0,
     structureRejected: 0,
     sweepRejected: 0,
-    displacementFvgRetestRejected: 0,
+
+    displacementRejected: 0,
+    fvgRejected: 0,
+    retestRejected: 0,
     invalidRisk: 0,
 
     trendBullish: 0,
@@ -1285,11 +1616,33 @@ function newDiagnostics(h4, h1, m15) {
   };
 }
 
+function countSetupRejection(diagnostics, setup) {
+  if (setup.stage === "TREND") {
+    diagnostics.trendRejected++;
+  } else if (setup.stage === "STRUCTURE") {
+    diagnostics.structureRejected++;
+  } else if (setup.stage === "SWEEP") {
+    diagnostics.sweepRejected++;
+  } else if (setup.stage === "DISPLACEMENT") {
+    diagnostics.displacementRejected++;
+  } else if (setup.stage === "FVG") {
+    diagnostics.fvgRejected++;
+  } else if (setup.stage === "RETEST") {
+    diagnostics.retestRejected++;
+  } else if (setup.stage === "RISK") {
+    diagnostics.invalidRisk++;
+  }
+}
+
 async function backtestSymbol(symbol) {
   const { h4, h1, m15 } = await getBacktestCandles(symbol);
   const diagnostics = newDiagnostics(h4, h1, m15);
 
-  if (h4.length < 110 || h1.length < 40 || m15.length < 45) {
+  if (
+    h4.length < CONFIG.minimumH4 ||
+    h1.length < CONFIG.minimumH1 ||
+    m15.length < CONFIG.minimumM15
+  ) {
     return {
       symbol,
       error: "Not enough valid historical candles.",
@@ -1312,19 +1665,34 @@ async function backtestSymbol(symbol) {
   const trades = [];
 
   for (let i = 40; i < m15.length - 1; i++) {
-    if (i <= lastExitIndex) continue;
+    if (i <= lastExitIndex) {
+      skipped++;
+      diagnostics.skippedDuringTrade++;
+      continue;
+    }
 
     const signalBar = m15[i];
-    const closeTime = candleTime(signalBar) + TIMEFRAME_MS["15m"];
+    const signalCloseTime =
+      candleTime(signalBar) + TIMEFRAME_MS["15m"];
 
-    const h4History = closedHistoryAt(h4, "4h", closeTime);
-    const h1History = closedHistoryAt(h1, "1h", closeTime);
+    const h4History = closedHistoryAt(
+      h4,
+      "4h",
+      signalCloseTime
+    );
+
+    const h1History = closedHistoryAt(
+      h1,
+      "1h",
+      signalCloseTime
+    );
+
     const m15History = m15.slice(0, i + 1);
 
     if (
-      h4History.length < 110 ||
-      h1History.length < 40 ||
-      m15History.length < 45
+      h4History.length < CONFIG.minimumH4 ||
+      h1History.length < CONFIG.minimumH1 ||
+      m15History.length < CONFIG.minimumM15
     ) {
       diagnostics.insufficientHistory++;
       continue;
@@ -1336,20 +1704,35 @@ async function backtestSymbol(symbol) {
     const structure = getStructure(h1History);
     const sweep = detectLiquiditySweep(h1History);
 
-    if (trend === "BULLISH") diagnostics.trendBullish++;
-    else if (trend === "BEARISH") diagnostics.trendBearish++;
-    else if (trend === "NEUTRAL") diagnostics.trendNeutral++;
-    else diagnostics.trendUnknown++;
+    if (trend === "BULLISH") {
+      diagnostics.trendBullish++;
+    } else if (trend === "BEARISH") {
+      diagnostics.trendBearish++;
+    } else if (trend === "NEUTRAL") {
+      diagnostics.trendNeutral++;
+    } else {
+      diagnostics.trendUnknown++;
+    }
 
-    if (structure.direction === "BULLISH") diagnostics.h1Bullish++;
-    else if (structure.direction === "BEARISH") diagnostics.h1Bearish++;
-    else if (structure.direction === "RANGE") diagnostics.h1Range++;
-    else diagnostics.h1Unknown++;
+    if (structure.direction === "BULLISH") {
+      diagnostics.h1Bullish++;
+    } else if (structure.direction === "BEARISH") {
+      diagnostics.h1Bearish++;
+    } else if (structure.direction === "RANGE") {
+      diagnostics.h1Range++;
+    } else {
+      diagnostics.h1Unknown++;
+    }
 
-    if (sweep?.direction === "BULLISH") diagnostics.sweepBullish++;
-    else if (sweep?.direction === "BEARISH") diagnostics.sweepBearish++;
-    else if (sweep?.direction === "AMBIGUOUS") diagnostics.sweepAmbiguous++;
-    else diagnostics.sweepNone++;
+    if (sweep?.direction === "BULLISH") {
+      diagnostics.sweepBullish++;
+    } else if (sweep?.direction === "BEARISH") {
+      diagnostics.sweepBearish++;
+    } else if (sweep?.direction === "AMBIGUOUS") {
+      diagnostics.sweepAmbiguous++;
+    } else {
+      diagnostics.sweepNone++;
+    }
 
     if (sweep) {
       diagnostics.sweepAgeTotal += sweep.ageBars;
@@ -1372,17 +1755,27 @@ async function backtestSymbol(symbol) {
     diagnostics.alignedTrendStructure++;
 
     if (trend === "BULLISH") {
-      if (sweep?.direction === "BULLISH") diagnostics.alignedBullishSweep++;
-      else if (sweep?.direction === "BEARISH") diagnostics.alignedBullishOppositeSweep++;
-      else if (sweep?.direction === "AMBIGUOUS") diagnostics.alignedBullishAmbiguous++;
-      else diagnostics.alignedBullishNoSweep++;
+      if (sweep?.direction === "BULLISH") {
+        diagnostics.alignedBullishSweep++;
+      } else if (sweep?.direction === "BEARISH") {
+        diagnostics.alignedBullishOppositeSweep++;
+      } else if (sweep?.direction === "AMBIGUOUS") {
+        diagnostics.alignedBullishAmbiguous++;
+      } else {
+        diagnostics.alignedBullishNoSweep++;
+      }
     }
 
     if (trend === "BEARISH") {
-      if (sweep?.direction === "BEARISH") diagnostics.alignedBearishSweep++;
-      else if (sweep?.direction === "BULLISH") diagnostics.alignedBearishOppositeSweep++;
-      else if (sweep?.direction === "AMBIGUOUS") diagnostics.alignedBearishAmbiguous++;
-      else diagnostics.alignedBearishNoSweep++;
+      if (sweep?.direction === "BEARISH") {
+        diagnostics.alignedBearishSweep++;
+      } else if (sweep?.direction === "BULLISH") {
+        diagnostics.alignedBearishOppositeSweep++;
+      } else if (sweep?.direction === "AMBIGUOUS") {
+        diagnostics.alignedBearishAmbiguous++;
+      } else {
+        diagnostics.alignedBearishNoSweep++;
+      }
     }
 
     if (!sweep || sweep.direction !== trend) {
@@ -1390,19 +1783,32 @@ async function backtestSymbol(symbol) {
       continue;
     }
 
-    const setup = createSetup(h4History, h1History, m15History);
+    const setup = evaluateSetup(
+      h4History,
+      h1History,
+      m15History
+    );
 
     if (setup.side === "WAIT") {
-      if (setup.reason === "Risk validation failed.") {
-        diagnostics.invalidRisk++;
-      } else {
-        diagnostics.displacementFvgRetestRejected++;
-      }
+      countSetupRejection(diagnostics, setup);
       continue;
     }
 
-    if (setup.side === "BUY") diagnostics.buySetups++;
-    else diagnostics.sellSetups++;
+    // Critical: the retest must be the current evaluated candle.
+    // Never enter using an old retest discovered in earlier history.
+    if (
+      setup.fvg.retestIndex !== m15History.length - 1 ||
+      setup.signalTime !== candleTime(signalBar)
+    ) {
+      diagnostics.retestRejected++;
+      continue;
+    }
+
+    if (setup.side === "BUY") {
+      diagnostics.buySetups++;
+    } else {
+      diagnostics.sellSetups++;
+    }
 
     const { entry, stop, target, risk } = setup;
 
@@ -1416,7 +1822,10 @@ async function backtestSymbol(symbol) {
 
     let outcome = null;
     let exitIndex = -1;
+    let exitPrice = null;
 
+    // The retest candle has already closed.
+    // Only subsequent candles can determine the outcome.
     for (let j = i + 1; j < m15.length; j++) {
       const bar = m15[j];
 
@@ -1428,16 +1837,19 @@ async function backtestSymbol(symbol) {
         ? bar.high >= target
         : bar.low <= target;
 
-      // Conservative assumption: stop wins if both levels hit.
+      // Conservative: if both are touched in one candle,
+      // assume the stop was hit first.
       if (hitStop) {
         outcome = "LOSS";
         exitIndex = j;
+        exitPrice = stop;
         break;
       }
 
       if (hitTarget) {
         outcome = "WIN";
         exitIndex = j;
+        exitPrice = target;
         break;
       }
     }
@@ -1445,14 +1857,32 @@ async function backtestSymbol(symbol) {
     if (!outcome) {
       unresolved++;
       lastExitIndex = m15.length - 1;
+
+      trades.push({
+        side: setup.side,
+        entryTime: setup.signalTime,
+        entry,
+        stop,
+        target,
+        outcome: "UNRESOLVED",
+        resultR: null
+      });
+
       break;
     }
 
-    const resultR = outcome === "WIN" ? CONFIG.rewardRisk : -1;
+    const resultR = outcome === "WIN"
+      ? CONFIG.rewardRisk
+      : -1;
 
     trades.push({
       side: setup.side,
       entryTime: setup.signalTime,
+      exitTime: candleTime(m15[exitIndex]),
+      entry,
+      exit: exitPrice,
+      stop,
+      target,
       outcome,
       resultR
     });
@@ -1468,12 +1898,19 @@ async function backtestSymbol(symbol) {
     netR += resultR;
     equity += resultR;
     peak = Math.max(peak, equity);
-    maxDrawdown = Math.max(maxDrawdown, peak - equity);
+    maxDrawdown = Math.max(
+      maxDrawdown,
+      peak - equity
+    );
+
     lastExitIndex = exitIndex;
   }
 
   const closedTrades = wins + losses;
-  const winRate = closedTrades ? wins / closedTrades * 100 : 0;
+
+  const winRate = closedTrades
+    ? wins / closedTrades * 100
+    : 0;
 
   const profitFactor = grossLossR > 0
     ? grossWinR / grossLossR
@@ -1481,7 +1918,9 @@ async function backtestSymbol(symbol) {
       ? null
       : 0;
 
-  const expectancy = closedTrades ? netR / closedTrades : 0;
+  const expectancy = closedTrades
+    ? netR / closedTrades
+    : 0;
 
   const sweepCount =
     diagnostics.sweepBullish +
@@ -1514,6 +1953,15 @@ async function backtestSymbol(symbol) {
 // BACKTEST REPORTS
 // --------------------------------------------------
 
+function coverageLine(label, coverage) {
+  return [
+    `${label}:`,
+    `First: ${formatTime(coverage.first)}`,
+    `Last: ${formatTime(coverage.last)}`,
+    `Observed gaps: ${coverage.gaps}`
+  ].join("\n");
+}
+
 function backtestReport(result) {
   const d = result.diagnostics;
 
@@ -1536,8 +1984,14 @@ function backtestReport(result) {
     `H1 candles loaded: ${d.h1Candles}`,
     `M15 candles loaded: ${d.m15Candles}`,
     "",
+    "HISTORICAL COVERAGE",
+    coverageLine("H4", d.h4Coverage),
+    coverageLine("H1", d.h1Coverage),
+    coverageLine("M15", d.m15Coverage),
+    "",
     `Bars evaluated: ${d.evaluated}`,
     `Insufficient history: ${d.insufficientHistory}`,
+    `Bars skipped during open trade: ${d.skippedDuringTrade}`,
     "",
     "H4 TREND DISTRIBUTION",
     `Bullish: ${d.trendBullish}`,
@@ -1576,7 +2030,9 @@ function backtestReport(result) {
     `None: ${d.alignedBearishNoSweep}`,
     "",
     `Sweep rejected: ${d.sweepRejected}`,
-    `Displacement/FVG/retest rejected: ${d.displacementFvgRetestRejected}`,
+    `Displacement rejected: ${d.displacementRejected}`,
+    `FVG rejected: ${d.fvgRejected}`,
+    `Retest rejected: ${d.retestRejected}`,
     `Invalid risk: ${d.invalidRisk}`,
     "",
     `BUY setups: ${d.buySetups}`,
@@ -1594,11 +2050,12 @@ function backtestReport(result) {
     `Expectancy: ${result.expectancy.toFixed(3)}R`,
     `Maximum drawdown: ${result.maxDrawdown.toFixed(2)}R`,
     "",
-    "Sequence: H4 trend → H1 structure → H1 sweep → M15 displacement → FVG → later retest.",
-    "Entry: Retest candle close.",
-    "Exit: First SL or TP touch on later candles.",
+    "Sequence: H4 trend → H1 structure → H1 sweep → M15 displacement → FVG confirmation → later retest.",
+    "Entry assumption: Retest candle close.",
+    "Exit: First SL or TP touch on subsequent candles.",
     "Same-candle SL/TP: Stop loss first.",
-    "Historical spread/slippage: Not available in source data; excluded.",
+    "Spread/slippage: Not included; historical cost data unavailable.",
+    "No future candles are used to confirm a setup.",
     "Historical results do not guarantee future performance."
   ].join("\n");
 }
@@ -1608,14 +2065,19 @@ async function backtestAll() {
 
   for (const symbol of SYMBOLS) {
     try {
-      reports.push(backtestReport(await backtestSymbol(symbol)));
+      reports.push(
+        backtestReport(await backtestSymbol(symbol))
+      );
     } catch (error) {
-      reports.push(`⚠️ ${symbol}: ${errorText(error)}`);
+      reports.push(
+        `⚠️ ${symbol}: ${errorText(error)}`
+      );
     }
   }
 
   return [
     "📡 TMS FX SENTINEL — FULL BACKTEST",
+    `Engine: ${STRATEGY_VERSION}`,
     "",
     reports.join("\n\n━━━━━━━━━━━━━━\n\n")
   ].join("\n");
@@ -1628,9 +2090,15 @@ async function backtestAll() {
 async function handleCommand(env, update) {
   const message = update.message;
 
-  if (!message || typeof message.text !== "string") return;
+  if (
+    !message ||
+    typeof message.text !== "string"
+  ) {
+    return;
+  }
 
   const chatId = message.chat?.id;
+
   if (chatId == null) return;
 
   const parts = message.text.trim().split(/\s+/);
@@ -1689,15 +2157,27 @@ async function handleCommand(env, update) {
     }
 
     if (command === "/market") {
-      return replyLong(env, chatId, await marketMessage(SYMBOLS));
+      return replyLong(
+        env,
+        chatId,
+        await marketMessage(SYMBOLS)
+      );
     }
 
     if (command === "/gold") {
-      return reply(env, chatId, await marketMessage(["XAUUSD"]));
+      return reply(
+        env,
+        chatId,
+        await marketMessage(["XAUUSD"])
+      );
     }
 
     if (command === "/forex") {
-      return replyLong(env, chatId, await marketMessage(FOREX));
+      return replyLong(
+        env,
+        chatId,
+        await marketMessage(FOREX)
+      );
     }
 
     if (command === "/news") {
@@ -1725,17 +2205,34 @@ async function handleCommand(env, update) {
     }
 
     if (command === "/analyze") {
-      return reply(env, chatId, await analyzeMarket(argument || "XAUUSD"));
+      return reply(
+        env,
+        chatId,
+        await analyzeMarket(argument || "XAUUSD")
+      );
     }
 
     if (command === "/scan") {
-      return replyLong(env, chatId, await scanAllMarkets());
+      return replyLong(
+        env,
+        chatId,
+        await scanAllMarkets()
+      );
     }
 
     if (command === "/backtest") {
       if (argument === "ALL") {
-        await reply(env, chatId, "⏳ Starting full backtest. This may take a while.");
-        return replyLong(env, chatId, await backtestAll());
+        await reply(
+          env,
+          chatId,
+          "⏳ Starting full backtest. This may take a while."
+        );
+
+        return replyLong(
+          env,
+          chatId,
+          await backtestAll()
+        );
       }
 
       const symbol = argument || "XAUUSD";
@@ -1757,18 +2254,25 @@ async function handleCommand(env, update) {
       return replyLong(
         env,
         chatId,
-        backtestReport(await backtestSymbol(symbol))
+        backtestReport(
+          await backtestSymbol(symbol)
+        )
       );
     }
 
     if (command === "/autonotify") {
-      return reply(env, chatId, await activateNotifications(env, chatId));
+      return reply(
+        env,
+        chatId,
+        await activateNotifications(env, chatId)
+      );
     }
 
     if (command === "/stopnotify") {
       const user = await getUser(env, chatId) || {};
 
       user.notifications = false;
+
       await saveUser(env, chatId, user);
 
       return reply(
@@ -1796,12 +2300,13 @@ async function handleCommand(env, update) {
         "Strategy: ICT / SMC-inspired confluence",
         "H4: Trend filter",
         "H1: Structure and liquidity sweep",
-        "M15: Displacement creates FVG; a later candle must retest it",
+        "M15: Middle-candle displacement, confirmed FVG, later retest",
         `H1 sweep search: ${CONFIG.sweepLookbackH1} completed candles`,
         `H1 sweep freshness: Maximum ${CONFIG.maxSweepAgeH1} bars`,
         "M15 confirmation: Must follow completed H1 sweep",
         `Risk/reward: 1:${CONFIG.rewardRisk}`,
         "Completed candles only",
+        "Backtest rejects old/repeated retests",
         "Historical trading costs: Not included",
         "Automatic technical alerts: OFF",
         "Status: Experimental",
@@ -1827,7 +2332,11 @@ async function handleCommand(env, update) {
       ].join("\n"));
     }
 
-    return reply(env, chatId, "Unknown command. Use /help.");
+    return reply(
+      env,
+      chatId,
+      "Unknown command. Use /help."
+    );
   } catch (error) {
     console.error("Command error:", errorText(error));
 
@@ -1838,7 +2347,10 @@ async function handleCommand(env, update) {
         `⚠️ Command failed safely: ${errorText(error)}`
       );
     } catch (sendError) {
-      console.error("Could not send command error:", errorText(sendError));
+      console.error(
+        "Could not send command error:",
+        errorText(sendError)
+      );
     }
   }
 }
@@ -1851,11 +2363,19 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (request.method === "GET" && url.pathname === "/") {
-      return new Response("TMS FX SENTINEL is online.");
+    if (
+      request.method === "GET" &&
+      url.pathname === "/"
+    ) {
+      return new Response(
+        `TMS FX SENTINEL ${STRATEGY_VERSION} is online.`
+      );
     }
 
-    if (request.method === "GET" && url.pathname === "/health") {
+    if (
+      request.method === "GET" &&
+      url.pathname === "/health"
+    ) {
       return jsonResponse({
         online: true,
         engine: STRATEGY_VERSION,
@@ -1867,15 +2387,27 @@ export default {
       });
     }
 
-    if (request.method === "GET" && url.pathname === "/setup") {
+    if (
+      request.method === "GET" &&
+      url.pathname === "/setup"
+    ) {
       const key = url.searchParams.get("key");
 
       if (!env.SETUP_KEY || key !== env.SETUP_KEY) {
-        return new Response("Unauthorized", { status: 401 });
+        return new Response(
+          "Unauthorized",
+          { status: 401 }
+        );
       }
 
-      if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) {
-        return new Response("Missing Telegram configuration.", { status: 500 });
+      if (
+        !env.TELEGRAM_BOT_TOKEN ||
+        !env.TELEGRAM_WEBHOOK_SECRET
+      ) {
+        return new Response(
+          "Missing Telegram configuration.",
+          { status: 500 }
+        );
       }
 
       try {
@@ -1891,13 +2423,22 @@ export default {
 
         return jsonResponse(result);
       } catch (error) {
-        return new Response(errorText(error), { status: 502 });
+        return new Response(
+          errorText(error),
+          { status: 502 }
+        );
       }
     }
 
-    if (request.method === "POST" && url.pathname === "/webhook") {
+    if (
+      request.method === "POST" &&
+      url.pathname === "/webhook"
+    ) {
       if (!env.TELEGRAM_WEBHOOK_SECRET) {
-        return new Response("Webhook secret not configured.", { status: 503 });
+        return new Response(
+          "Webhook secret not configured.",
+          { status: 503 }
+        );
       }
 
       const secret = request.headers.get(
@@ -1905,7 +2446,10 @@ export default {
       );
 
       if (secret !== env.TELEGRAM_WEBHOOK_SECRET) {
-        return new Response("Unauthorized", { status: 401 });
+        return new Response(
+          "Unauthorized",
+          { status: 401 }
+        );
       }
 
       let update;
@@ -1913,22 +2457,38 @@ export default {
       try {
         update = await request.json();
       } catch {
-        return new Response("Invalid JSON", { status: 400 });
+        return new Response(
+          "Invalid JSON",
+          { status: 400 }
+        );
       }
 
-      if (!update || typeof update !== "object") {
-        return new Response("Invalid update", { status: 400 });
+      if (
+        !update ||
+        typeof update !== "object"
+      ) {
+        return new Response(
+          "Invalid update",
+          { status: 400 }
+        );
       }
 
       try {
-        const isNew = await markUpdateProcessed(env, update.update_id);
+        const isNew = await markUpdateProcessed(
+          env,
+          update.update_id
+        );
 
         if (!isNew) {
-          return new Response("Duplicate update ignored.");
+          return new Response(
+            "Duplicate update ignored."
+          );
         }
       } catch (error) {
-        // Do not block Telegram commands if KV is temporarily unavailable.
-        console.error("Update deduplication unavailable:", errorText(error));
+        console.error(
+          "Update deduplication unavailable:",
+          errorText(error)
+        );
       }
 
       await handleCommand(env, update);
@@ -1936,13 +2496,19 @@ export default {
       return new Response("OK");
     }
 
-    return new Response("Not found", { status: 404 });
+    return new Response(
+      "Not found",
+      { status: 404 }
+    );
   },
 
   async scheduled(event, env, ctx) {
     ctx.waitUntil(
       runScheduled(env).catch(error => {
-        console.error("Scheduled worker failure:", errorText(error));
+        console.error(
+          "Scheduled worker failure:",
+          errorText(error)
+        );
       })
     );
   }
