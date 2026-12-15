@@ -608,6 +608,8 @@ function detectLiquiditySweep(bars) {
     const sweptLow = recentLows.filter(s => candle.low < s.price && candle.close > s.price).at(-1);
     const ageBars = bars.length - 1 - i;
     if (ageBars > CONFIG.maxSweepAgeH1) continue;
+    // A later missing H1 interval makes the sweep's freshness uncertain.
+    if (countDataGaps(bars, "1h", i, bars.length - 1) > 0) continue;
     const common = {
       index: i, time: candleTime(candle), ageBars,
       candleHigh: candle.high, candleLow: candle.low, candleClose: candle.close
@@ -733,6 +735,9 @@ function findFVGRetest(bars, side, sweep) {
     sawFVG = true;
     if (fvg.createdTime < sweepCloseTime) continue;
     if (retestIndex <= fvg.confirmationIndex) continue;
+    // If candles are missing after FVG confirmation, an earlier mitigation
+    // may have occurred unseen; do not label the current candle a valid retest.
+    if (countDataGaps(bars, "15m", fvg.confirmationIndex, retestIndex) > 0) continue;
     const touched = retest.low <= fvg.high && retest.high >= fvg.low;
     if (!touched) continue;
     if (side === "BUY") {
@@ -988,7 +993,7 @@ async function backtestSymbol(symbol) {
     return { symbol, error: "Not enough valid historical candles.", diagnostics };
   }
 
-  let wins = 0, losses = 0, unresolved = 0, skipped = 0;
+  let wins = 0, losses = 0, unresolved = 0, unresolvedGap = 0, unresolvedEnd = 0, skipped = 0;
   let netR = 0, grossWinR = 0, grossLossR = 0, equity = 0, peak = 0, maxDrawdown = 0;
   let lastExitIndex = -1;
   const trades = [];
@@ -1067,6 +1072,7 @@ async function backtestSymbol(symbol) {
     if (!outcome) {
       unresolved++;
       if (gapIndex >= 0) {
+        unresolvedGap++;
         lastExitIndex = gapIndex;
         trades.push({
           side: setup.side, entryTime: setup.signalTime, entry, stop, target,
@@ -1075,6 +1081,7 @@ async function backtestSymbol(symbol) {
         });
         continue;
       }
+      unresolvedEnd++;
       lastExitIndex = m15.length - 1;
       trades.push({
         side: setup.side, entryTime: setup.signalTime, entry, stop, target,
@@ -1110,7 +1117,7 @@ async function backtestSymbol(symbol) {
   const sweepCount = diagnostics.sweepBullish + diagnostics.sweepBearish + diagnostics.sweepAmbiguous;
   const averageSweepAge = sweepCount ? diagnostics.sweepAgeTotal / sweepCount : 0;
   return {
-    symbol, wins, losses, unresolved, skipped, closedTrades, winRate,
+    symbol, wins, losses, unresolved, unresolvedGap, unresolvedEnd, skipped, closedTrades, winRate,
     profitFactor, netR, expectancy, maxDrawdown, averageSweepAge,
     diagnostics, trades
   };
@@ -1182,7 +1189,10 @@ function backtestReport(result) {
     `BUY setups: ${d.buySetups}`, `SELL setups: ${d.sellSetups}`, "",
     `Closed trades: ${result.closedTrades}`,
     `Wins: ${result.wins}`, `Losses: ${result.losses}`,
-    `Unresolved: ${result.unresolved}`, `Skipped: ${result.skipped}`, "",
+    `Unresolved: ${result.unresolved}`,
+    `Unresolved at data gap: ${result.unresolvedGap}`,
+    `Unresolved at history end: ${result.unresolvedEnd}`,
+    `Skipped: ${result.skipped}`, "",
     `Win rate: ${result.winRate.toFixed(2)}%`,
     `Profit factor: ${result.profitFactor === null ? "N/A" : result.profitFactor.toFixed(2)}`,
     `Net result: ${result.netR.toFixed(2)}R`,
