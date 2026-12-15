@@ -1282,7 +1282,15 @@ async function enqueueBacktestAll(env, chatId, updateId) {
 
   try {
     await env.BACKTEST_QUEUE.sendBatch(
-      SYMBOLS.map(symbol => ({ body: { type: "backtest_symbol", jobId, symbol } }))
+      SYMBOLS.map((symbol, index) => ({
+        body: {
+          type: "backtest_symbol",
+          jobId,
+          symbol,
+          chatId: String(chatId),
+          finalizer: index === SYMBOLS.length - 1
+        }
+      }))
     );
   } catch (error) {
     try { await env.ALERTS.delete(jobKey); } catch {}
@@ -1305,7 +1313,9 @@ async function processBacktestQueue(batch, env) {
       const jobKey = `backtest-job:${body.jobId}`;
       const rawJob = await getKV(env, jobKey);
       if (!rawJob) {
-        message.ack();
+        // KV is eventually consistent. Retry instead of discarding a message
+        // when its job record has not replicated to the consumer's location.
+        message.retry({ delaySeconds: 30 });
         continue;
       }
       const job = JSON.parse(rawJob);
@@ -1330,18 +1340,27 @@ async function processBacktestQueue(batch, env) {
         reports.push(await getKV(env, `backtest-report:${body.jobId}:${symbol}`));
       }
 
-      if (reports.every(Boolean) && !job.finalSent) {
-        const fullReport = [
-          "📡 TMS FX SENTINEL — FULL BACKTEST",
-          `Engine: ${STRATEGY_VERSION}`,
-          "",
-          reports.join("\n\n━━━━━━━━━━━━━━\n\n")
-        ].join("\n");
-        await replyLong(env, job.chatId, fullReport);
-        job.finalSent = true;
-        job.status = "completed";
-        job.completedAt = new Date().toISOString();
-        await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+      if (body.finalizer) {
+        // Only the designated finalizer waits for cross-location KV visibility.
+        // Other symbol messages can finish independently.
+        if (!reports.every(Boolean)) {
+          message.retry({ delaySeconds: 30 });
+          continue;
+        }
+
+        if (!job.finalSent) {
+          const fullReport = [
+            "📡 TMS FX SENTINEL — FULL BACKTEST",
+            `Engine: ${STRATEGY_VERSION}`,
+            "",
+            reports.join("\n\n━━━━━━━━━━━━━━\n\n")
+          ].join("\n");
+          await replyLong(env, job.chatId || body.chatId, fullReport);
+          job.finalSent = true;
+          job.status = "completed";
+          job.completedAt = new Date().toISOString();
+          await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+        }
       }
 
       message.ack();
