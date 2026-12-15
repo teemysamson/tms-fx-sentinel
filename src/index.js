@@ -7,6 +7,9 @@ const SYMBOLS = [
 const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
+const STORE = "ALERTS";
+
+const MAX_SEEN = 100;
 
 async function fetchJSON(url) {
   const response = await fetch(url, {
@@ -25,7 +28,9 @@ function getAge(q) {
   if (Number.isFinite(q.quoteAgeSeconds)) {
     return q.quoteAgeSeconds;
   }
+
   const time = Date.parse(q.timestamp);
+
   return Number.isFinite(time)
     ? (Date.now() - time) / 1000
     : Infinity;
@@ -76,7 +81,7 @@ async function getQuotes(symbols) {
 
 function buildMarketMessage(symbols, data, title) {
   const lines = [
-    `TMS FX SENTINEL`,
+    "TMS FX SENTINEL",
     title,
     `Updated: ${new Date().toLocaleString("en-GB", {
       timeZone: "Africa/Lagos"
@@ -94,6 +99,7 @@ function buildMarketMessage(symbols, data, title) {
 
   lines.push("Data: Biquote indicative MT5 feed.");
   lines.push("Prices are not exchange-official.");
+
   return lines.join("\n");
 }
 
@@ -101,7 +107,10 @@ function watTime(dateString, timeMode) {
   if (!dateString) return "Time unavailable";
 
   const date = new Date(dateString);
-  if (Number.isNaN(date.getTime())) return "Time unavailable";
+
+  if (Number.isNaN(date.getTime())) {
+    return "Time unavailable";
+  }
 
   const day = date.toLocaleDateString("en-GB", {
     timeZone: "Africa/Lagos",
@@ -125,7 +134,7 @@ function watTime(dateString, timeMode) {
   return `${day}, ${time} WAT`;
 }
 
-function displayNumber(value, event) {
+function displayNumber(value) {
   if (value === null || value === undefined || value === "") {
     return "Not available";
   }
@@ -157,12 +166,14 @@ function compareActual(actual, forecast) {
 
   if (a > f) return "Actual ABOVE forecast";
   if (a < f) return "Actual BELOW forecast";
+
   return "Actual MATCHED forecast";
 }
 
 async function getCalendar() {
-  const url = `${API}/calendar/upcoming?importance=high&limit=20`;
-  const result = await fetchJSON(url);
+  const result = await fetchJSON(
+    `${API}/calendar/upcoming?importance=high&limit=20`
+  );
 
   if (!Array.isArray(result)) {
     throw new Error("Unexpected calendar response");
@@ -173,13 +184,13 @@ async function getCalendar() {
 
 function buildCalendarMessage(events) {
   if (!events.length) {
-    return "TMS FX SENTINEL\n\nNo upcoming high-impact events returned by the calendar.";
+    return "TMS FX SENTINEL\n\nNo upcoming high-impact events returned.";
   }
 
   const lines = [
     "TMS FX SENTINEL",
     "HIGH-IMPACT ECONOMIC CALENDAR",
-    "All event times shown in Nigeria time (WAT).",
+    "Times shown in Nigeria time (WAT).",
     ""
   ];
 
@@ -190,17 +201,16 @@ function buildCalendarMessage(events) {
       `Currency: ${event.currency || "Unknown"}`,
       `Importance: ${event.importance || "Unknown"}`,
       `Time: ${watTime(event.time, event.timeMode)}`,
-      `Actual: ${displayNumber(event.actual, event)}`,
-      `Forecast: ${displayNumber(event.forecast, event)}`,
-      `Previous: ${displayNumber(event.previous, event)}`,
+      `Actual: ${displayNumber(event.actual)}`,
+      `Forecast: ${displayNumber(event.forecast)}`,
+      `Previous: ${displayNumber(event.previous)}`,
       `Result: ${compareActual(event.actual, event.forecast)}`,
       ""
     );
   }
 
   lines.push(
-    "Reminder: Actual vs forecast is not automatically bullish or bearish.",
-    "Consider the currency, expectations, revisions and wider market context.",
+    "Actual vs forecast is not automatically bullish or bearish.",
     "Source: Biquote economic calendar."
   );
 
@@ -208,10 +218,9 @@ function buildCalendarMessage(events) {
 }
 
 async function getNews() {
-  const url =
-    `${API}/news/market?language=en&country=US&maxResults=10`;
-
-  const result = await fetchJSON(url);
+  const result = await fetchJSON(
+    `${API}/news/market?language=en&country=US&maxResults=10`
+  );
 
   const articles = Array.isArray(result)
     ? result
@@ -239,14 +248,12 @@ function buildNewsMessage(articles) {
   ];
 
   for (const article of articles.slice(0, 6)) {
-    const published = article.publishedDate
-      ? watTime(article.publishedDate, "exact")
-      : "Publication time unavailable";
-
     lines.push(
       `📰 ${article.title || "Untitled article"}`,
       `Publisher: ${article.publisher || "Unknown"}`,
-      `Published: ${published}`
+      `Published: ${article.publishedDate
+        ? watTime(article.publishedDate, "exact")
+        : "Unknown"}`
     );
 
     if (article.description) {
@@ -265,17 +272,12 @@ function buildNewsMessage(articles) {
     lines.push("");
   }
 
-  lines.push(
-    "Source: Biquote aggregated financial news.",
-    "Headlines are not trade signals."
-  );
+  lines.push("Headlines are not trading instructions.");
 
   return lines.join("\n");
 }
 
 async function sendMessage(chatId, text, env) {
-  const safeText = String(text).slice(0, 3900);
-
   const response = await fetch(
     `${TELEGRAM}/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
     {
@@ -283,7 +285,7 @@ async function sendMessage(chatId, text, env) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         chat_id: chatId,
-        text: safeText,
+        text: String(text).slice(0, 3900),
         disable_web_page_preview: true
       })
     }
@@ -304,6 +306,216 @@ async function reply(chatId, text, env) {
   }
 }
 
+async function getUser(chatId, env) {
+  const raw = await env[STORE].get(`user:${chatId}`);
+
+  return raw ? JSON.parse(raw) : null;
+}
+
+async function saveUser(user, env) {
+  await env[STORE].put(
+    `user:${user.chatId}`,
+    JSON.stringify(user)
+  );
+}
+
+function articleKey(article) {
+  return String(
+    article.url ||
+    `${article.title || ""}|${article.publishedDate || ""}`
+  ).slice(0, 500);
+}
+
+function eventKey(event) {
+  return String(
+    event.id ||
+    event.eventId ||
+    `${event.name}|${event.countryCode}|${event.time}`
+  );
+}
+
+function trimSeen(list) {
+  return [...new Set(list)].slice(-MAX_SEEN);
+}
+
+async function activateAlerts(chatId, env) {
+  let user = await getUser(chatId, env);
+
+  if (!user) {
+    user = {
+      chatId,
+      enabled: false,
+      newsSeen: [],
+      releaseSeen: [],
+      upcomingSeen: []
+    };
+  }
+
+  // Establish a baseline so old headlines are not sent
+  // as if they were breaking news.
+  const [news, calendar] = await Promise.all([
+    getNews(),
+    getCalendar()
+  ]);
+
+  user.newsSeen = trimSeen(news.map(articleKey));
+
+  user.releaseSeen = trimSeen(
+    calendar
+      .filter(event => event.actual !== null &&
+        event.actual !== undefined)
+      .map(event => eventKey(event))
+  );
+
+  user.upcomingSeen = user.upcomingSeen || [];
+  user.enabled = true;
+
+  await saveUser(user, env);
+
+  return user;
+}
+
+async function scheduledAlerts(env) {
+  if (!env[STORE]) {
+    console.error("ALERTS KV binding missing.");
+    return;
+  }
+
+  const users = await env[STORE].list({
+    prefix: "user:",
+    limit: 1000
+  });
+
+  const subscribers = [];
+
+  for (const key of users.keys) {
+    try {
+      const user = await getUser(key.name.slice(5), env);
+
+      if (user && user.enabled) {
+        subscribers.push(user);
+      }
+    } catch (error) {
+      console.error("User record error:", error.message);
+    }
+  }
+
+  if (!subscribers.length) return;
+
+  let news = [];
+  let calendar = [];
+
+  try {
+    news = await getNews();
+  } catch (error) {
+    console.error("Automatic news check failed:", error.message);
+  }
+
+  try {
+    calendar = await getCalendar();
+  } catch (error) {
+    console.error("Automatic calendar check failed:", error.message);
+  }
+
+  const now = Date.now();
+
+  for (const user of subscribers) {
+    try {
+      user.newsSeen = user.newsSeen || [];
+      user.releaseSeen = user.releaseSeen || [];
+      user.upcomingSeen = user.upcomingSeen || [];
+
+      // Send newly detected news, not old headlines.
+      const freshNews = news.filter(article =>
+        !user.newsSeen.includes(articleKey(article))
+      );
+
+      for (const article of freshNews.slice(0, 3)) {
+        await sendMessage(
+          user.chatId,
+          buildNewsMessage([article]),
+          env
+        );
+
+        user.newsSeen.push(articleKey(article));
+      }
+
+      // Upcoming high-impact events: alert once,
+      // within 30 minutes of an exact scheduled time.
+      for (const event of calendar) {
+        const key = eventKey(event);
+        const eventTime = Date.parse(event.time);
+
+        if (
+          event.timeMode === "exact" &&
+          Number.isFinite(eventTime) &&
+          eventTime >= now &&
+          eventTime - now <= 30 * 60 * 1000 &&
+          !user.upcomingSeen.includes(key)
+        ) {
+          await sendMessage(
+            user.chatId,
+            [
+              "🔔 UPCOMING HIGH-IMPACT EVENT",
+              "",
+              event.name || "Economic event",
+              `Currency: ${event.currency || "Unknown"}`,
+              `Country: ${event.countryCode || "Unknown"}`,
+              `Time: ${watTime(event.time, "exact")}`,
+              `Forecast: ${displayNumber(event.forecast)}`,
+              `Previous: ${displayNumber(event.previous)}`,
+              "",
+              "Prepare for possible volatility. This is not a trade signal."
+            ].join("\n"),
+            env
+          );
+
+          user.upcomingSeen.push(key);
+        }
+
+        // Alert when a previously unreleased event
+        // first receives an actual result.
+        if (
+          event.actual !== null &&
+          event.actual !== undefined &&
+          !user.releaseSeen.includes(key)
+        ) {
+          await sendMessage(
+            user.chatId,
+            [
+              "📊 ECONOMIC DATA RELEASED",
+              "",
+              event.name || "Economic event",
+              `Currency: ${event.currency || "Unknown"}`,
+              `Actual: ${displayNumber(event.actual)}`,
+              `Forecast: ${displayNumber(event.forecast)}`,
+              `Previous: ${displayNumber(event.previous)}`,
+              `Comparison: ${compareActual(event.actual, event.forecast)}`,
+              "",
+              "A data surprise alone does not confirm a BUY or SELL."
+            ].join("\n"),
+            env
+          );
+
+          user.releaseSeen.push(key);
+        }
+      }
+
+      user.newsSeen = trimSeen(user.newsSeen);
+      user.releaseSeen = trimSeen(user.releaseSeen);
+      user.upcomingSeen = trimSeen(user.upcomingSeen);
+
+      await saveUser(user, env);
+    } catch (error) {
+      console.error(
+        "Automatic alert error:",
+        user.chatId,
+        error.message
+      );
+    }
+  }
+}
+
 async function handleCommand(message, env) {
   if (!message || !message.chat || !message.text) return;
 
@@ -314,6 +526,23 @@ async function handleCommand(message, env) {
     .toLowerCase();
 
   try {
+    // Register private chats for notifications.
+    if (message.chat.type === "private") {
+      let user = await getUser(chatId, env);
+
+      if (!user) {
+        user = {
+          chatId,
+          enabled: false,
+          newsSeen: [],
+          releaseSeen: [],
+          upcomingSeen: []
+        };
+
+        await saveUser(user, env);
+      }
+    }
+
     switch (command) {
       case "/start":
         return reply(chatId, [
@@ -321,33 +550,36 @@ async function handleCommand(message, env) {
           "",
           "Your Forex and Gold market companion.",
           "",
-          "AVAILABLE COMMANDS",
-          "/market - All 8 market quotes",
+          "COMMANDS",
+          "/market - All market quotes",
           "/gold - Gold quote",
           "/forex - Forex quotes",
           "/news - Latest financial news",
-          "/calendar - Upcoming high-impact events",
+          "/calendar - High-impact events",
           "/signals - Signal status",
+          "/autonotify - Activate automatic alerts",
+          "/stopnotify - Stop automatic alerts",
+          "/notifystatus - Check alert status",
           "/status - System status",
           "/help - Command guide",
           "",
-          "Always verify market conditions before trading."
+          "Use /autonotify to activate private alerts."
         ].join("\n"), env);
 
       case "/help":
         return reply(chatId, [
           "TMS FX SENTINEL — HELP",
           "",
-          "/market — View all market quotes",
-          "/gold — View XAUUSD",
-          "/forex — View the 7 Forex pairs",
+          "/market — All market quotes",
+          "/gold — XAUUSD",
+          "/forex — Seven Forex pairs",
           "/news — Latest financial news",
-          "/calendar — High-impact economic calendar",
-          "/signals — Verified signal status",
-          "/status — Bot system status",
-          "",
-          "Market data is indicative and may be delayed.",
-          "News headlines are not trading instructions."
+          "/calendar — Economic calendar",
+          "/signals — Signal status",
+          "/autonotify — Start automatic alerts",
+          "/stopnotify — Stop automatic alerts",
+          "/notifystatus — Alert settings",
+          "/status — System status"
         ].join("\n"), env);
 
       case "/market": {
@@ -387,6 +619,68 @@ async function handleCommand(message, env) {
         return reply(chatId, buildCalendarMessage(events), env);
       }
 
+      case "/autonotify": {
+        if (message.chat.type !== "private") {
+          return reply(
+            chatId,
+            "Please activate automatic alerts in your private bot chat.",
+            env
+          );
+        }
+
+        const user = await activateAlerts(chatId, env);
+
+        return reply(chatId, [
+          "🔔 TMS FX SENTINEL AUTO NOTIFY",
+          "",
+          "Status: ACTIVATED",
+          "",
+          "You will receive:",
+          "• Newly detected financial news",
+          "• Upcoming high-impact events",
+          "• Newly released economic data",
+          "",
+          "Monitoring runs every 5 minutes.",
+          "No message is sent when there is nothing new.",
+          "",
+          "BUY/SELL technical alerts are not yet enabled.",
+          "Use /stopnotify to deactivate."
+        ].join("\n"), env);
+      }
+
+      case "/stopnotify": {
+        const user = await getUser(chatId, env);
+
+        if (!user) {
+          return reply(chatId, "No alert subscription found.", env);
+        }
+
+        user.enabled = false;
+        await saveUser(user, env);
+
+        return reply(
+          chatId,
+          "🔕 Automatic notifications are now OFF.",
+          env
+        );
+      }
+
+      case "/notifystatus": {
+        const user = await getUser(chatId, env);
+
+        return reply(chatId, [
+          "TMS FX SENTINEL — NOTIFICATION STATUS",
+          "",
+          `Automatic alerts: ${
+            user && user.enabled ? "ON 🟢" : "OFF 🔴"
+          }`,
+          "News monitoring: Every 5 minutes",
+          "Calendar monitoring: Every 5 minutes",
+          "Private Telegram alerts: Available",
+          "Technical BUY/SELL alerts: Not yet enabled"
+        ].join("\n"), env);
+      }
+
       case "/signals":
         return reply(chatId, [
           "TMS FX SENTINEL — SIGNAL ENGINE",
@@ -394,9 +688,7 @@ async function handleCommand(message, env) {
           "Status: WAIT",
           "",
           "No verified live trade signals are currently being issued.",
-          "A tick direction or daily percentage alone is not enough to confirm a trade.",
-          "",
-          "Technical and news confirmation must be completed before a setup can be published.",
+          "Technical candle confirmation is still being developed.",
           "No blind entries."
         ].join("\n"), env);
 
@@ -408,6 +700,9 @@ async function handleCommand(message, env) {
           "Market quote feed: CONNECTED",
           "Financial news: CONNECTED",
           "Economic calendar: CONNECTED",
+          `Automatic alerts: ${
+            (await getUser(chatId, env))?.enabled ? "ON" : "OFF"
+          }`,
           "Technical signal engine: NOT YET VALIDATED",
           "",
           "Provider: Biquote",
@@ -426,7 +721,7 @@ async function handleCommand(message, env) {
 
     return reply(
       chatId,
-      `Sorry, ${command} could not be completed right now.\nPlease try again shortly.\n\nError: ${error.message}`,
+      `Sorry, ${command} could not be completed. Please try again shortly.`,
       env
     );
   }
@@ -450,15 +745,13 @@ export default {
         return new Response("Unauthorized", { status: 401 });
       }
 
-      const webhookURL = `${url.origin}/webhook`;
-
       const response = await fetch(
         `${TELEGRAM}/bot${env.TELEGRAM_BOT_TOKEN}/setWebhook`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            url: webhookURL,
+            url: `${url.origin}/webhook`,
             secret_token: env.TELEGRAM_WEBHOOK_SECRET,
             allowed_updates: ["message"]
           })
@@ -500,5 +793,9 @@ export default {
     }
 
     return new Response("Not found", { status: 404 });
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(scheduledAlerts(env));
   }
 };
