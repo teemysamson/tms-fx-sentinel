@@ -3,7 +3,7 @@ const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_11";
+const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_12";
 const TIMEFRAME_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000 };
 
 const CONFIG = {
@@ -16,7 +16,9 @@ const CONFIG = {
   fvgSearchBars: 30,
   maxRiskAtr: 5,
   stopAtrBuffer: 0.15,
-  rewardRisk: 2,
+  tp1RewardRisk: 1.5,
+  rewardRisk: 3,
+  tp1CloseFraction: 0.5,
   notificationLockSeconds: 240,
   updateDedupSeconds: 86400,
   scheduledLockSeconds: 240,
@@ -183,6 +185,159 @@ async function replyLong(env, chatId, message) {
     chunks.push(value.slice(i, i + CONFIG.maxTelegramLength));
   }
   for (const chunk of chunks) await reply(env, chatId, chunk);
+}
+
+async function sendPhoto(token, chatId, bytes, caption) {
+  if (!token) throw new Error("Telegram bot token is not configured.");
+  const form = new FormData();
+  form.set("chat_id", String(chatId));
+  form.set("photo", new Blob([bytes], { type: "image/png" }), "tms-smart-money-chart.png");
+  if (caption) form.set("caption", String(caption).slice(0, 900));
+  const response = await fetch(`${TELEGRAM}/bot${token}/sendPhoto`, {
+    method: "POST",
+    body: form,
+    signal: AbortSignal.timeout(CONFIG.requestTimeoutMs)
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.ok) {
+    throw new Error(`Telegram sendPhoto failed: ${result?.description || response.status}`);
+  }
+  return result;
+}
+
+function smartMoneyChartConfig(symbol, candles, setup) {
+  const offset = Math.max(0, candles.length - 60);
+  const bars = candles.slice(-60);
+  const digits = digitsFor(symbol);
+  const annotations = {};
+  const line = (id, price, color, label, dash = []) => {
+    if (!Number.isFinite(price)) return;
+    annotations[id] = {
+      type: "line", yMin: price, yMax: price, borderColor: color,
+      borderWidth: 2, borderDash: dash,
+      label: {
+        display: true, content: `${label} ${num(price, digits)}`,
+        position: "end", backgroundColor: color, color: "#FFFFFF",
+        font: { size: 10, weight: "bold" }, padding: 4
+      }
+    };
+  };
+  line("entry", setup.entry, "#E5B64B", "ENTRY");
+  line("stop", setup.stop, "#E45B69", "STOP");
+  line("tp1", setup.tp1, "#36B37E", "TP1");
+  line("tp2", setup.tp2 || setup.target, "#20A879", "TP2");
+  if (setup.sweep && Number.isFinite(setup.sweep.level)) {
+    line("liquidity", setup.sweep.level, "#A78BFA", "LIQUIDITY", [5, 4]);
+  }
+  if (setup.structure?.type === "BOS" && Number.isFinite(setup.structure.level)) {
+    line("bos", setup.structure.level, "#38BDF8", "H1 BOS", [3, 3]);
+  }
+  if (setup.fvg && Number.isFinite(setup.fvg.low) && Number.isFinite(setup.fvg.high) &&
+      Number.isInteger(setup.fvg.displacementIndex) &&
+      setup.fvg.displacementIndex >= offset &&
+      setup.fvg.displacementIndex < candles.length) {
+    // Do not stretch an old FVG across the visible chart when its origin
+    // predates the 60-candle window. Only draw structures actually in view.
+    const left = setup.fvg.displacementIndex - offset;
+    annotations.fvg = {
+      type: "box", xMin: left, xMax: bars.length - 1,
+      yMin: setup.fvg.low, yMax: setup.fvg.high,
+      backgroundColor: "rgba(59,130,246,0.13)",
+      borderColor: "rgba(96,165,250,0.85)", borderWidth: 1,
+      label: {
+        display: true, content: "M15 FAIR VALUE GAP",
+        position: "start", color: "#BFDBFE",
+        backgroundColor: "rgba(30,64,175,0.75)", font: { size: 9 }
+      }
+    };
+  }
+  return {
+    type: "candlestick",
+    data: {
+      datasets: [{
+        label: `${symbol} M15`,
+        data: bars.map((bar, i) => ({
+          x: i, o: bar.open, h: bar.high, l: bar.low, c: bar.close
+        })),
+        color: {
+          up: "#16A36A", down: "#E05260", unchanged: "#94A3B8"
+        },
+        borderColor: {
+          up: "#16A36A", down: "#E05260", unchanged: "#94A3B8"
+        },
+        wickColor: { up: "#16A36A", down: "#E05260", unchanged: "#94A3B8" }
+      }]
+    },
+    options: {
+      responsive: false,
+      plugins: {
+        legend: { display: false },
+        title: {
+          display: true,
+          text: `TMS FX SENTINEL  |  ${symbol} M15  |  ${setup.side}`,
+          color: "#E8EDF4", font: { size: 17, weight: "bold" },
+          padding: { top: 12, bottom: 18 }
+        },
+        subtitle: {
+          display: true,
+          text: "SMART MONEY STRUCTURE • LIQUIDITY • FVG",
+          color: "#9CAFC2", font: { size: 10 }
+        },
+        annotation: { annotations }
+      },
+      scales: {
+        x: {
+          type: "linear",
+          title: { display: true, text: "Completed M15 candles", color: "#9CAFC2" },
+          ticks: { color: "#9CAFC2", maxTicksLimit: 8 },
+          grid: { color: "rgba(148,163,184,0.10)" }
+        },
+        y: {
+          position: "right",
+          ticks: { color: "#CBD5E1", callback: undefined },
+          grid: { color: "rgba(148,163,184,0.13)" }
+        }
+      }
+    }
+  };
+}
+
+async function renderSmartMoneyChart(symbol, candles, setup) {
+  const chart = smartMoneyChartConfig(symbol, candles, setup);
+  const response = await fetch("https://quickchart.io/chart", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      version: "4", format: "png", width: 1000, height: 650,
+      devicePixelRatio: 1, backgroundColor: "#101923", chart
+    }),
+    signal: AbortSignal.timeout(CONFIG.requestTimeoutMs)
+  });
+  if (!response.ok) throw new Error(`Chart renderer HTTP ${response.status}`);
+  const type = response.headers.get("content-type") || "";
+  if (!type.includes("image/png")) throw new Error("Chart renderer did not return a PNG image.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.length < 1000 || bytes.length > 8 * 1024 * 1024) {
+    throw new Error("Rendered chart size is invalid.");
+  }
+  return bytes;
+}
+
+async function sendAnalysisReport(env, chatId, report) {
+  if (report.chart) {
+    try {
+      const bytes = await renderSmartMoneyChart(
+        report.chart.symbol, report.chart.candles, report.chart.setup
+      );
+      await sendPhoto(
+        env.TELEGRAM_BOT_TOKEN, chatId, bytes,
+        `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`
+      );
+    } catch (error) {
+      console.error("Smart money chart delivery failed:", errorText(error));
+    }
+  }
+  return replyLong(env, chatId, report.message);
 }
 
 // --------------------------------------------------
@@ -433,28 +588,80 @@ async function runTechnicalSignalAlerts(env, subscribers) {
   const targets = subscribers.filter(x => x.user?.technicalSignals === true);
   if (!targets.length) return;
   for (const symbol of SYMBOLS) {
-    let message;
-    try { message = await analyzeMarket(symbol); }
-    catch (error) { console.error("Technical signal scan failed:", symbol, errorText(error)); continue; }
-    if (!message.includes("OPPORTUNITY — WATCH") && !message.includes("CONFIRMED BUY SETUP") &&
+    let report;
+    try { report = await analyzeMarketReport(symbol); }
+    catch (error) {
+      console.error("Technical signal scan failed:", symbol, errorText(error));
+      continue;
+    }
+    const message = report.message;
+    if (!message.includes("OPPORTUNITY — WATCH") &&
+        !message.includes("CONFIRMED BUY SETUP") &&
         !message.includes("CONFIRMED SELL SETUP")) continue;
+
+    let chartBytes = null;
+    let chartAttempted = false;
     const signatureParts = message.split("\n").filter(line =>
-      line.includes("OPPORTUNITY — WATCH") || line.includes("CONFIRMED BUY SETUP") ||
-      line.includes("CONFIRMED SELL SETUP") || line.startsWith("H1 liquidity sweep:") ||
-      line.startsWith("M15 stage:") || line.startsWith("Entry:"));
+      line.includes("OPPORTUNITY — WATCH") ||
+      line.includes("CONFIRMED BUY SETUP") ||
+      line.includes("CONFIRMED SELL SETUP") ||
+      line.startsWith("H1 liquidity sweep:") ||
+      line.startsWith("M15 stage:") ||
+      line.startsWith("Entry:"));
     const signature = `${symbol}:${signatureParts.join("|")}`;
+
     for (const target of targets) {
-      const user = target.user; user.signalSeen ||= [];
-      if (user.signalSeen.includes(signature)) continue;
-      if (await notifyUser(env, target.chatId, message)) {
-        user.signalSeen = uniqueList([...user.signalSeen, signature], 300);
+      const user = target.user;
+      user.signalSeen ||= [];
+      user.chartSeen ||= [];
+      let changed = false;
+
+      // Text and chart delivery are tracked independently. A failed photo is
+      // retried next scan without duplicating a text alert already delivered;
+      // a failed text is retried without re-sending a successful photo.
+      if (report.chart && !user.chartSeen.includes(signature)) {
+        if (!chartAttempted) {
+          chartAttempted = true;
+          try {
+            chartBytes = await renderSmartMoneyChart(
+              report.chart.symbol, report.chart.candles, report.chart.setup
+            );
+          } catch (error) {
+            console.error("Signal chart rendering failed:", errorText(error));
+          }
+        }
+        if (chartBytes) {
+          try {
+            await sendPhoto(
+              env.TELEGRAM_BOT_TOKEN,
+              target.chatId,
+              chartBytes,
+              `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`
+            );
+            user.chartSeen = uniqueList([...user.chartSeen, signature], 300);
+            changed = true;
+          } catch (error) {
+            console.error("Signal chart delivery failed:", target.chatId, errorText(error));
+          }
+        }
+      }
+
+      if (!user.signalSeen.includes(signature)) {
+        if (await notifyUser(env, target.chatId, message)) {
+          user.signalSeen = uniqueList([...user.signalSeen, signature], 300);
+          changed = true;
+        }
+      }
+
+      if (changed) {
         try { await saveUser(env, target.chatId, user); }
-        catch (error) { console.error("Signal dedup save failed:", target.chatId, errorText(error)); }
+        catch (error) {
+          console.error("Signal delivery state save failed:", target.chatId, errorText(error));
+        }
       }
     }
   }
 }
-
 async function runScheduled(env) {
   if (!hasKV(env)) return;
   const locked = await acquireBestEffortLock(
@@ -1027,12 +1234,15 @@ function evaluateSetup(h4, h1, m15) {
   if (!Number.isFinite(risk) || risk <= 0 || risk > volatility * CONFIG.maxRiskAtr) {
     return { ...current, displacement: true, fvg: sequence, stage: "RISK", reason: "Risk validation failed." };
   }
-  const target = side === "BUY"
+  const tp1 = side === "BUY"
+    ? entry + risk * CONFIG.tp1RewardRisk
+    : entry - risk * CONFIG.tp1RewardRisk;
+  const tp2 = side === "BUY"
     ? entry + risk * CONFIG.rewardRisk
     : entry - risk * CONFIG.rewardRisk;
   return {
     side, trend, structure, sweep, displacement: true,
-    fvg: sequence, entry, stop, target, risk, volatility,
+    fvg: sequence, entry, stop, tp1, tp2, target: tp2, risk, volatility,
     signalTime: candleTime(signalCandle),
     stage: "CONFIRMED", reason: "All strategy conditions passed."
   };
@@ -1070,25 +1280,27 @@ async function getAnalysisCandles(symbol) {
   return { h4, h1, m15 };
 }
 
-async function analyzeMarket(symbol) {
-  if (!SYMBOLS.includes(symbol)) return "Unsupported symbol. Use /market.";
+async function analyzeMarketReport(symbol) {
+  if (!SYMBOLS.includes(symbol)) return { message: "Unsupported symbol. Use /market.", chart: null };
   try {
     const [{ h4, h1, m15 }, quotes] = await Promise.all([
       getAnalysisCandles(symbol), getQuotes([symbol])
     ]);
     const quote = quotes.find(q => q.symbol === symbol);
-    if (!quoteIsValid(quote)) return `⚠️ ${symbol}: Current quote is invalid or stale. Analysis withheld.`;
+    if (!quoteIsValid(quote)) {
+      return { message: `⚠️ ${symbol}: Current quote is invalid or stale. Analysis withheld.`, chart: null };
+    }
     const setup = createSetup(h4, h1, m15);
     const opportunity = getOpportunity(setup);
     const d = digitsFor(symbol);
-    if (opportunity.status === "NO_BIAS") return [
+    if (opportunity.status === "NO_BIAS") return { chart: null, message: [
       `📊 TMS FX SENTINEL — ${symbol}`, `Engine: ${STRATEGY_VERSION}`,
       `H4 trend: ${setup.trend}`, `H1 structure: ${setup.structure?.direction || "UNKNOWN"}`,
       `H1 structure type: ${setup.structure?.type || "Not confirmed"}`, `M15 stage: ${setup.stage}`,
       "", "⏸️ NO TRADE BIAS", opportunity.reason,
       "Next: wait for H4 trend and H1 structure to align."
-    ].join("\n");
-    if (opportunity.status === "WATCH") return [
+    ].join("\n") };
+    if (opportunity.status === "WATCH") return { chart: null, message: [
       `📊 TMS FX SENTINEL — ${symbol}`, `🟡 ${opportunity.side} OPPORTUNITY — WATCH`,
       `Engine: ${STRATEGY_VERSION}`, `Reference price: ${num(quote.mid, d)}`,
       `H4 trend: ${setup.trend}`,
@@ -1098,25 +1310,36 @@ async function analyzeMarket(symbol) {
       `M15 stage: ${setup.stage}`, `Next confirmation: ${opportunity.reason}`,
       "", "NO ENTRY YET — do not open a trade from this watch alert.",
       "An entry, SL and TP will be issued only after the complete trigger confirms."
-    ].join("\n");
-    return [
-      `📊 TMS FX SENTINEL — ${symbol}`, `🚨 CONFIRMED ${setup.side} SETUP`,
-      `Engine: ${STRATEGY_VERSION}`, `H4 trend: ${setup.trend}`,
-      `H1 structure: ${setup.structure.direction}`, `H1 liquidity sweep: ${setup.sweep.direction}`,
-      `Sweep age: ${setup.sweep.ageBars} H1 bars`, `Sweep time: ${formatTime(setup.sweep.time)}`,
-      `M15 displacement: ${formatTime(setup.fvg.displacementTime)}`,
-      `FVG confirmation: ${formatTime(setup.fvg.createdTime)}`,
-      `FVG zone: ${num(setup.fvg.low, d)} - ${num(setup.fvg.high, d)}`,
-      `Retest time: ${formatTime(setup.fvg.retestTime)}`,
-      `Entry: ${num(setup.entry, d)}`, `Stop loss: ${num(setup.stop, d)}`,
-      `Take profit: ${num(setup.target, d)}`, `Risk/reward: 1:${CONFIG.rewardRisk}`, "",
-      "Signal is based on completed candles. Check spread and execution before any trade.",
-      "Experimental research only. No orders are placed."
-    ].join("\n");
+    ].join("\n") };
+    return {
+      message: [
+        `📊 TMS FX SENTINEL — ${symbol}`, `🚨 CONFIRMED ${setup.side} SETUP`,
+        `Engine: ${STRATEGY_VERSION}`, `H4 trend: ${setup.trend}`,
+        `H1 structure: ${setup.structure.direction} (${setup.structure.type || "confirmed"})`,
+        `H1 liquidity sweep: ${setup.sweep.direction}`,
+        `Sweep age: ${setup.sweep.ageBars} H1 bars`, `Sweep time: ${formatTime(setup.sweep.time)}`,
+        `M15 displacement: ${formatTime(setup.fvg.displacementTime)}`,
+        `FVG confirmation: ${formatTime(setup.fvg.createdTime)}`,
+        `FVG zone: ${num(setup.fvg.low, d)} - ${num(setup.fvg.high, d)}`,
+        `Retest time: ${formatTime(setup.fvg.retestTime)}`,
+        `Entry: ${num(setup.entry, d)}`, `Stop loss: ${num(setup.stop, d)}`,
+        `Take profit 1 (50%): ${num(setup.tp1, d)} (1:${CONFIG.tp1RewardRisk})`,
+        `Take profit 2 (remaining 50%): ${num(setup.tp2, d)} (1:${CONFIG.rewardRisk})`,
+        "Risk: 1R | TP1: 1.5R | TP2: 3R", "",
+        "Smart Money chart: attached when chart rendering is available.",
+        "Signal is based on completed candles. Check spread and execution before any trade.",
+        "Experimental research only. No orders are placed."
+      ].join("\n"),
+      chart: { symbol, candles: m15, setup }
+    };
   } catch (error) {
     console.error("Analysis error:", errorText(error));
-    return `⚠️ ${symbol}: Analysis unavailable.\n${errorText(error)}`;
+    return { message: `⚠️ ${symbol}: Analysis unavailable.\n${errorText(error)}`, chart: null };
   }
+}
+
+async function analyzeMarket(symbol) {
+  return (await analyzeMarketReport(symbol)).message;
 }
 
 async function scanAllMarkets() {
@@ -1242,7 +1465,7 @@ async function backtestSymbol(env, symbol) {
   }
 
   let wins = 0, losses = 0, unresolved = 0, unresolvedGap = 0, unresolvedEnd = 0, skipped = 0;
-  let netR = 0, grossWinR = 0, grossLossR = 0, equity = 0, peak = 0, maxDrawdown = 0;
+  let netR = 0, grossWinR = 0, grossLossR = 0, partialRealizedR = 0, unresolvedPartialTrades = 0, equity = 0, peak = 0, maxDrawdown = 0;
   let lastExitIndex = -1;
   const trades = [];
 
@@ -1293,13 +1516,14 @@ async function backtestSymbol(env, symbol) {
     if (setup.side === "BUY") diagnostics.buySetups++;
     else diagnostics.sellSetups++;
 
-    const { entry, stop, target, risk } = setup;
-    if (![entry, stop, target, risk].every(Number.isFinite) || risk <= 0) {
+    const { entry, stop, tp1, tp2, risk } = setup;
+    if (![entry, stop, tp1, tp2, risk].every(Number.isFinite) || risk <= 0) {
       diagnostics.invalidRisk++;
       continue;
     }
 
     let outcome = null, exitIndex = -1, exitPrice = null, gapIndex = -1;
+    let tp1Hit = false, realizedR = 0;
     for (let j = i + 1; j < m15.length; j++) {
       const bar = m15[j];
       // A trade crossing a missing interval cannot be scored fairly.
@@ -1308,23 +1532,41 @@ async function backtestSymbol(env, symbol) {
         break;
       }
       const hitStop = setup.side === "BUY" ? bar.low <= stop : bar.high >= stop;
-      const hitTarget = setup.side === "BUY" ? bar.high >= target : bar.low <= target;
+      const hitTP1 = setup.side === "BUY" ? bar.high >= tp1 : bar.low <= tp1;
+      const hitTP2 = setup.side === "BUY" ? bar.high >= tp2 : bar.low <= tp2;
+      // OHLC bars cannot reveal intrabar order. If stop and a target are both
+      // touched before TP1, score the stop first (conservative assumption).
       if (hitStop) {
-        outcome = "LOSS"; exitIndex = j; exitPrice = stop; break;
+        outcome = tp1Hit ? "PARTIAL_STOP" : "LOSS";
+        realizedR += tp1Hit ? -(1 - CONFIG.tp1CloseFraction) : -1;
+        exitIndex = j; exitPrice = stop; break;
       }
-      if (hitTarget) {
-        outcome = "WIN"; exitIndex = j; exitPrice = target; break;
+      if (!tp1Hit && hitTP1) {
+        tp1Hit = true;
+        realizedR += CONFIG.tp1CloseFraction * CONFIG.tp1RewardRisk;
+      }
+      if (tp1Hit && hitTP2) {
+        outcome = "WIN";
+        realizedR += (1 - CONFIG.tp1CloseFraction) * CONFIG.rewardRisk;
+        exitIndex = j; exitPrice = tp2; break;
       }
     }
 
     if (!outcome) {
       unresolved++;
+      // TP1 is realized even when the remaining position cannot be scored
+      // because the data ends or contains a gap. Keep it separate from
+      // closed-trade netR so unresolved exposure is never called a closed win.
+      if (tp1Hit) {
+        partialRealizedR += realizedR;
+        unresolvedPartialTrades++;
+      }
       if (gapIndex >= 0) {
         unresolvedGap++;
         lastExitIndex = gapIndex;
         trades.push({
-          side: setup.side, entryTime: setup.signalTime, entry, stop, target,
-          outcome: "UNRESOLVED_GAP", resultR: null,
+          side: setup.side, entryTime: setup.signalTime, entry, stop, tp1, tp2,
+          outcome: "UNRESOLVED_GAP", resultR: null, realizedR, tp1Hit,
           note: "Price path crossed a missing M15 interval; later backtest periods continue."
         });
         continue;
@@ -1332,24 +1574,24 @@ async function backtestSymbol(env, symbol) {
       unresolvedEnd++;
       lastExitIndex = m15.length - 1;
       trades.push({
-        side: setup.side, entryTime: setup.signalTime, entry, stop, target,
-        outcome: "UNRESOLVED_END", resultR: null
+        side: setup.side, entryTime: setup.signalTime, entry, stop, tp1, tp2,
+        outcome: "UNRESOLVED_END", resultR: null, realizedR, tp1Hit
       });
       break;
     }
 
-    const resultR = outcome === "WIN" ? CONFIG.rewardRisk : -1;
+    const resultR = realizedR;
     trades.push({
       side: setup.side, entryTime: setup.signalTime,
       exitTime: candleTime(m15[exitIndex]), entry, exit: exitPrice,
-      stop, target, outcome, resultR
+      stop, tp1, tp2, outcome, resultR, tp1Hit
     });
-    if (outcome === "WIN") {
+    if (resultR > 0) {
       wins++;
-      grossWinR += CONFIG.rewardRisk;
+      grossWinR += resultR;
     } else {
       losses++;
-      grossLossR += 1;
+      grossLossR += Math.abs(resultR);
     }
     netR += resultR;
     equity += resultR;
@@ -1366,7 +1608,7 @@ async function backtestSymbol(env, symbol) {
   const averageSweepAge = sweepCount ? diagnostics.sweepAgeTotal / sweepCount : 0;
   return {
     symbol, wins, losses, unresolved, unresolvedGap, unresolvedEnd, skipped, closedTrades, winRate,
-    profitFactor, netR, expectancy, maxDrawdown, averageSweepAge,
+    profitFactor, netR, partialRealizedR, unresolvedPartialTrades, expectancy, maxDrawdown, averageSweepAge,
     diagnostics, trades
   };
 }
@@ -1452,13 +1694,15 @@ function backtestReport(result) {
     `Skipped: ${result.skipped}`, "",
     `Win rate: ${result.winRate.toFixed(2)}%`,
     `Profit factor: ${result.profitFactor === null ? "N/A" : result.profitFactor.toFixed(2)}`,
-    `Net result: ${result.netR.toFixed(2)}R`,
-    `Expectancy: ${result.expectancy.toFixed(3)}R`,
+    `Net result (closed trades): ${result.netR.toFixed(2)}R`,
+    `Realized TP1 on unresolved trades: ${result.partialRealizedR.toFixed(2)}R across ${result.unresolvedPartialTrades} trade(s)`,
+    `Expectancy (closed trades only): ${result.expectancy.toFixed(3)}R`,
     `Maximum drawdown: ${result.maxDrawdown.toFixed(2)}R`, "",
     "Sequence: H4 trend → H1 structure → H1 sweep → M15 displacement → FVG confirmation → later retest.",
     "Entry assumption: Retest candle close.",
-    "Exit: First SL or TP touch on subsequent candles.",
-    "Same-candle SL/TP: Stop loss first.",
+    "Exit model: Close 50% at TP1 (1.5R); hold remaining 50% for TP2 (3R) or original SL.",
+    "If TP1 is hit and remaining size later hits original SL, net result is +0.25R before costs.",
+    "Same-candle SL/TP: Stop loss first when OHLC cannot establish intrabar order.",
     "Spread/slippage: Not included; historical cost data unavailable.",
     "History depth: Limited to the provider's available rolling candle window.",
     "This is not a multi-year or statistically conclusive backtest.",
@@ -1693,7 +1937,10 @@ async function handleCommand(env, update) {
         : "No high-impact events available.");
     }
     if (command === "/history") return replyLong(env, chatId, await historyArchiveStatus(env));
-    if (command === "/analyze") return reply(env, chatId, await analyzeMarket(argument || "XAUUSD"));
+    if (command === "/analyze") {
+      const report = await analyzeMarketReport(argument || "XAUUSD");
+      return sendAnalysisReport(env, chatId, report);
+    }
     if (command === "/scan") return replyLong(env, chatId, await scanAllMarkets());
     if (command === "/backtest" && argument === "STATUS") {
       const page = await env.ALERTS.list({ prefix: "backtest-job:", limit: 100 });
