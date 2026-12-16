@@ -586,6 +586,8 @@ async function runTechnicalSignalAlerts(env, subscribers) {
     const message = report.message;
     if (!message.includes("OPPORTUNITY — WATCH") && !message.includes("CONFIRMED BUY SETUP") &&
         !message.includes("CONFIRMED SELL SETUP")) continue;
+    let chartBytes = null;
+    let chartAttempted = false;
     const signatureParts = message.split("\n").filter(line =>
       line.includes("OPPORTUNITY — WATCH") || line.includes("CONFIRMED BUY SETUP") ||
       line.includes("CONFIRMED SELL SETUP") || line.startsWith("H1 liquidity sweep:") ||
@@ -596,14 +598,23 @@ async function runTechnicalSignalAlerts(env, subscribers) {
       if (user.signalSeen.includes(signature)) continue;
       const delivered = report.chart
         ? await (async () => {
-            try {
-              const bytes = await renderSmartMoneyChart(
-                report.chart.symbol, report.chart.candles, report.chart.setup
-              );
-              await sendPhoto(env.TELEGRAM_BOT_TOKEN, target.chatId, bytes,
-                `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`);
-            } catch (error) {
-              console.error("Signal chart delivery failed:", errorText(error));
+            if (!chartAttempted) {
+              chartAttempted = true;
+              try {
+                chartBytes = await renderSmartMoneyChart(
+                  report.chart.symbol, report.chart.candles, report.chart.setup
+                );
+              } catch (error) {
+                console.error("Signal chart rendering failed:", errorText(error));
+              }
+            }
+            if (chartBytes) {
+              try {
+                await sendPhoto(env.TELEGRAM_BOT_TOKEN, target.chatId, chartBytes,
+                  `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`);
+              } catch (error) {
+                console.error("Signal chart delivery failed:", target.chatId, errorText(error));
+              }
             }
             return notifyUser(env, target.chatId, message);
           })()
