@@ -33,6 +33,8 @@ No threshold, lookback, sweep-selection or FVG rule is tuned in this benchmark. 
 
 All candidates use the common research simulator for next-M15-open entry, explicit costs and stop-first same-bar handling. Therefore, SMC's production reference close is treated as a signal reference; the backtest does not fill at that historical close.
 
+The simulator also normalizes exits to the same configurable `targetR` for all five strategies. It does **not** reproduce the production SMC staged 50% TP1 at 1.5R / remaining 50% TP2 at 3R exit model. The SMC comparison is therefore a frozen-entry/stop benchmark under a common exit policy, not a full reproduction of production trade management.
+
 ## Controls and limitations
 
 - The adapter is research-only and is not imported by `src/index.js`.
