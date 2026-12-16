@@ -22,13 +22,20 @@ jobs:
   research-tests:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
+      - name: Download source archive
+        shell: bash
+        run: |
+          REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          curl --fail --location --retry 3 \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${REF}" \
+            --output "${RUNNER_TEMP}/tms-source.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/tms-source.tar.gz" \
+            --strip-components=1 -C "${GITHUB_WORKSPACE}"
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
       - name: Run isolated research tests
         run: node --experimental-default-type=module --test tests/research-*.test.js
