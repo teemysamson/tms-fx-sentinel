@@ -144,6 +144,41 @@ function simulateTrade({ candidate, side, entryBar, futureBars, costs, targetR }
   };
 }
 
+function summarizeRegimeBreakdown(trades) {
+  const groups = new Map();
+  for (const trade of trades) {
+    const regime = trade.regime || "UNKNOWN";
+    if (!groups.has(regime)) groups.set(regime, []);
+    groups.get(regime).push(trade);
+  }
+  return Object.fromEntries([...groups.entries()].map(([regime, items]) => {
+    const closed = items.filter(item => item.status === "CLOSED");
+    const wins = closed.filter(item => item.netR > 0);
+    const netWins = closed.reduce((sum, item) => sum + Math.max(0, item.netR), 0);
+    const netLosses = closed.reduce((sum, item) => sum + Math.max(0, -item.netR), 0);
+    const netR = closed.reduce((sum, item) => sum + item.netR, 0);
+    let equity = 0, peak = 0, maxDrawdownR = 0;
+    for (const item of closed) {
+      equity += item.netR;
+      peak = Math.max(peak, equity);
+      maxDrawdownR = Math.max(maxDrawdownR, peak - equity);
+    }
+    return [regime, {
+      candidates: items.length,
+      closedTrades: closed.length,
+      wins: wins.length,
+      losses: closed.length - wins.length,
+      winRatePct: closed.length ? wins.length / closed.length * 100 : 0,
+      netProfitFactor: netLosses ? netWins / netLosses : netWins ? null : 0,
+      netR,
+      netExpectancyR: closed.length ? netR / closed.length : 0,
+      maxDrawdownR,
+      unresolved: items.filter(item => item.status.startsWith("UNRESOLVED")).length,
+      rejected: items.filter(item => item.status === "REJECTED").length
+    }];
+  }));
+}
+
 function summarizeTrades(trades) {
   const closed = trades.filter(trade => trade.status === "CLOSED");
   const wins = closed.filter(trade => trade.netR > 0);
@@ -288,6 +323,9 @@ export function runResearchBacktest({
     }
   }
 
+  const metrics = summarizeTrades(trades);
+  metrics.byRegime = summarizeRegimeBreakdown(trades);
+
   return {
     symbol: dataset.symbol,
     strategy,
@@ -307,7 +345,7 @@ export function runResearchBacktest({
       noBrokerSpecificExecutionModel: true
     },
     diagnostics: { evaluatedBars, rejectedSignals },
-    metrics: summarizeTrades(trades),
+    metrics,
     trades
   };
 }
