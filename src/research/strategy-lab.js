@@ -132,7 +132,7 @@ export function classifyMarketRegime(input, parameters = {}) {
     return {
       regime: "HIGH_VOLATILITY",
       direction: "NEUTRAL",
-      reason: "Recent M15 true range is at least 2.2 times the prior non-overlapping baseline median.",
+      reason: "Recent M15 true range is at least the configured volatility threshold times the prior non-overlapping baseline median.",
       metrics: { h1EfficiencyRatio: h1ER, volatilityRatio: volRatio }
     };
   }
@@ -265,10 +265,10 @@ export function evaluateMeanReversion(input, regime, parameters = {}) {
   }
   const extension = (last.close - mean) / currentAtr;
   if (extension <= -extensionThresholdAtr && last.close > last.open) {
-    return candidate("MEAN_REVERSION", "BUY", m15, "Range regime; close is at least 1.5 ATR below recent mean with bullish rejection.", { mean, extension });
+    return candidate("MEAN_REVERSION", "BUY", m15, "Range regime; close is at least the configured ATR extension below recent mean with bullish rejection.", { mean, extension });
   }
   if (extension >= extensionThresholdAtr && last.close < last.open) {
-    return candidate("MEAN_REVERSION", "SELL", m15, "Range regime; close is at least 1.5 ATR above recent mean with bearish rejection.", { mean, extension });
+    return candidate("MEAN_REVERSION", "SELL", m15, "Range regime; close is at least the configured ATR extension above recent mean with bearish rejection.", { mean, extension });
   }
   return { strategy: "MEAN_REVERSION", status: "REJECTED", reason: "No sufficiently extended range rejection." };
 }
