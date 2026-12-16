@@ -63,14 +63,14 @@ test("flat oscillating synthetic data is classified as RANGE", () => {
 test("breakout specialist requires a breakout followed by a retest", () => {
   const m15 = makeSeries(60, 15 * 60 * 1000, () => 100);
   m15[58] = {
-    time: base + 58 * 15 * 60 * 1000,
+    time: base + 78 * 15 * 60 * 1000,
     open: 100,
     high: 103,
     low: 99.9,
     close: 102
   };
   m15[59] = {
-    time: base + 59 * 15 * 60 * 1000,
+    time: base + 79 * 15 * 60 * 1000,
     open: 101.2,
     high: 102,
     low: 100.1,
@@ -111,8 +111,8 @@ test("regime classifier recognises a completed breakout followed by a retest", (
 });
 
 test("extreme volatility veto takes precedence over a breakout-shaped retest", () => {
-  const m15 = makeSeries(60, 15 * 60 * 1000, () => 100);
-  for (let i = 46; i <= 57; i++) {
+  const m15 = makeSeries(80, 15 * 60 * 1000, () => 100);
+  for (let i = 66; i <= 77; i++) {
     const close = i % 2 ? 100 : 90;
     m15[i] = {
       time: base + i * 15 * 60 * 1000,
