@@ -185,6 +185,153 @@ async function replyLong(env, chatId, message) {
   for (const chunk of chunks) await reply(env, chatId, chunk);
 }
 
+async function sendPhoto(token, chatId, bytes, caption) {
+  if (!token) throw new Error("Telegram bot token is not configured.");
+  const form = new FormData();
+  form.set("chat_id", String(chatId));
+  form.set("photo", new Blob([bytes], { type: "image/png" }), "tms-smart-money-chart.png");
+  if (caption) form.set("caption", String(caption).slice(0, 900));
+  const response = await fetch(`${TELEGRAM}/bot${token}/sendPhoto`, {
+    method: "POST",
+    body: form,
+    signal: AbortSignal.timeout(CONFIG.requestTimeoutMs)
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.ok) {
+    throw new Error(`Telegram sendPhoto failed: ${result?.description || response.status}`);
+  }
+  return result;
+}
+
+function smartMoneyChartConfig(symbol, candles, setup) {
+  const offset = Math.max(0, candles.length - 60);
+  const bars = candles.slice(-60);
+  const digits = digitsFor(symbol);
+  const annotations = {};
+  const line = (id, price, color, label, dash = []) => {
+    if (!Number.isFinite(price)) return;
+    annotations[id] = {
+      type: "line", yMin: price, yMax: price, borderColor: color,
+      borderWidth: 2, borderDash: dash,
+      label: {
+        display: true, content: `${label} ${num(price, digits)}`,
+        position: "end", backgroundColor: color, color: "#FFFFFF",
+        font: { size: 10, weight: "bold" }, padding: 4
+      }
+    };
+  };
+  line("entry", setup.entry, "#E5B64B", "ENTRY");
+  line("stop", setup.stop, "#E45B69", "STOP");
+  line("target", setup.target, "#20A879", "TP");
+  if (setup.sweep && Number.isFinite(setup.sweep.level)) {
+    line("liquidity", setup.sweep.level, "#A78BFA", "LIQUIDITY", [5, 4]);
+  }
+  if (setup.structure?.type === "BOS" && Number.isFinite(setup.structure.level)) {
+    line("bos", setup.structure.level, "#38BDF8", "H1 BOS", [3, 3]);
+  }
+  if (setup.fvg && Number.isFinite(setup.fvg.low) && Number.isFinite(setup.fvg.high)) {
+    const left = Math.max(0, setup.fvg.displacementIndex - offset);
+    annotations.fvg = {
+      type: "box", xMin: left, xMax: bars.length - 1,
+      yMin: setup.fvg.low, yMax: setup.fvg.high,
+      backgroundColor: "rgba(59,130,246,0.13)",
+      borderColor: "rgba(96,165,250,0.85)", borderWidth: 1,
+      label: {
+        display: true, content: "M15 FAIR VALUE GAP",
+        position: "start", color: "#BFDBFE",
+        backgroundColor: "rgba(30,64,175,0.75)", font: { size: 9 }
+      }
+    };
+  }
+  return {
+    type: "candlestick",
+    data: {
+      datasets: [{
+        label: `${symbol} M15`,
+        data: bars.map((bar, i) => ({
+          x: i, o: bar.open, h: bar.high, l: bar.low, c: bar.close
+        })),
+        color: {
+          up: "#16A36A", down: "#E05260", unchanged: "#94A3B8"
+        },
+        borderColor: {
+          up: "#16A36A", down: "#E05260", unchanged: "#94A3B8"
+        },
+        wickColor: { up: "#16A36A", down: "#E05260", unchanged: "#94A3B8" }
+      }]
+    },
+    options: {
+      responsive: false,
+      plugins: {
+        legend: { display: false },
+        title: {
+          display: true,
+          text: `TMS FX SENTINEL  |  ${symbol} M15  |  ${setup.side}`,
+          color: "#E8EDF4", font: { size: 17, weight: "bold" },
+          padding: { top: 12, bottom: 18 }
+        },
+        subtitle: {
+          display: true,
+          text: "SMART MONEY STRUCTURE • LIQUIDITY • FVG",
+          color: "#9CAFC2", font: { size: 10 }
+        },
+        annotation: { annotations }
+      },
+      scales: {
+        x: {
+          type: "linear",
+          title: { display: true, text: "Completed M15 candles", color: "#9CAFC2" },
+          ticks: { color: "#9CAFC2", maxTicksLimit: 8 },
+          grid: { color: "rgba(148,163,184,0.10)" }
+        },
+        y: {
+          position: "right",
+          ticks: { color: "#CBD5E1", callback: undefined },
+          grid: { color: "rgba(148,163,184,0.13)" }
+        }
+      }
+    }
+  };
+}
+
+async function renderSmartMoneyChart(symbol, candles, setup) {
+  const chart = smartMoneyChartConfig(symbol, candles, setup);
+  const response = await fetch("https://quickchart.io/chart", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      version: "4", format: "png", width: 1000, height: 650,
+      devicePixelRatio: 1, backgroundColor: "#101923", chart
+    }),
+    signal: AbortSignal.timeout(CONFIG.requestTimeoutMs)
+  });
+  if (!response.ok) throw new Error(`Chart renderer HTTP ${response.status}`);
+  const type = response.headers.get("content-type") || "";
+  if (!type.includes("image/png")) throw new Error("Chart renderer did not return a PNG image.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.length < 1000 || bytes.length > 8 * 1024 * 1024) {
+    throw new Error("Rendered chart size is invalid.");
+  }
+  return bytes;
+}
+
+async function sendAnalysisReport(env, chatId, report) {
+  if (report.chart) {
+    try {
+      const bytes = await renderSmartMoneyChart(
+        report.chart.symbol, report.chart.candles, report.chart.setup
+      );
+      await sendPhoto(
+        env.TELEGRAM_BOT_TOKEN, chatId, bytes,
+        `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`
+      );
+    } catch (error) {
+      console.error("Smart money chart delivery failed:", errorText(error));
+    }
+  }
+  return replyLong(env, chatId, report.message);
+}
+
 // --------------------------------------------------
 // KV STORAGE AND SAFETY
 // --------------------------------------------------
@@ -433,9 +580,10 @@ async function runTechnicalSignalAlerts(env, subscribers) {
   const targets = subscribers.filter(x => x.user?.technicalSignals === true);
   if (!targets.length) return;
   for (const symbol of SYMBOLS) {
-    let message;
-    try { message = await analyzeMarket(symbol); }
+    let report;
+    try { report = await analyzeMarketReport(symbol); }
     catch (error) { console.error("Technical signal scan failed:", symbol, errorText(error)); continue; }
+    const message = report.message;
     if (!message.includes("OPPORTUNITY — WATCH") && !message.includes("CONFIRMED BUY SETUP") &&
         !message.includes("CONFIRMED SELL SETUP")) continue;
     const signatureParts = message.split("\n").filter(line =>
@@ -446,7 +594,21 @@ async function runTechnicalSignalAlerts(env, subscribers) {
     for (const target of targets) {
       const user = target.user; user.signalSeen ||= [];
       if (user.signalSeen.includes(signature)) continue;
-      if (await notifyUser(env, target.chatId, message)) {
+      const delivered = report.chart
+        ? await (async () => {
+            try {
+              const bytes = await renderSmartMoneyChart(
+                report.chart.symbol, report.chart.candles, report.chart.setup
+              );
+              await sendPhoto(env.TELEGRAM_BOT_TOKEN, target.chatId, bytes,
+                `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`);
+            } catch (error) {
+              console.error("Signal chart delivery failed:", errorText(error));
+            }
+            return notifyUser(env, target.chatId, message);
+          })()
+        : await notifyUser(env, target.chatId, message);
+      if (delivered) {
         user.signalSeen = uniqueList([...user.signalSeen, signature], 300);
         try { await saveUser(env, target.chatId, user); }
         catch (error) { console.error("Signal dedup save failed:", target.chatId, errorText(error)); }
@@ -1070,25 +1232,27 @@ async function getAnalysisCandles(symbol) {
   return { h4, h1, m15 };
 }
 
-async function analyzeMarket(symbol) {
-  if (!SYMBOLS.includes(symbol)) return "Unsupported symbol. Use /market.";
+async function analyzeMarketReport(symbol) {
+  if (!SYMBOLS.includes(symbol)) return { message: "Unsupported symbol. Use /market.", chart: null };
   try {
     const [{ h4, h1, m15 }, quotes] = await Promise.all([
       getAnalysisCandles(symbol), getQuotes([symbol])
     ]);
     const quote = quotes.find(q => q.symbol === symbol);
-    if (!quoteIsValid(quote)) return `⚠️ ${symbol}: Current quote is invalid or stale. Analysis withheld.`;
+    if (!quoteIsValid(quote)) {
+      return { message: `⚠️ ${symbol}: Current quote is invalid or stale. Analysis withheld.`, chart: null };
+    }
     const setup = createSetup(h4, h1, m15);
     const opportunity = getOpportunity(setup);
     const d = digitsFor(symbol);
-    if (opportunity.status === "NO_BIAS") return [
+    if (opportunity.status === "NO_BIAS") return { chart: null, message: [
       `📊 TMS FX SENTINEL — ${symbol}`, `Engine: ${STRATEGY_VERSION}`,
       `H4 trend: ${setup.trend}`, `H1 structure: ${setup.structure?.direction || "UNKNOWN"}`,
       `H1 structure type: ${setup.structure?.type || "Not confirmed"}`, `M15 stage: ${setup.stage}`,
       "", "⏸️ NO TRADE BIAS", opportunity.reason,
       "Next: wait for H4 trend and H1 structure to align."
-    ].join("\n");
-    if (opportunity.status === "WATCH") return [
+    ].join("\n") };
+    if (opportunity.status === "WATCH") return { chart: null, message: [
       `📊 TMS FX SENTINEL — ${symbol}`, `🟡 ${opportunity.side} OPPORTUNITY — WATCH`,
       `Engine: ${STRATEGY_VERSION}`, `Reference price: ${num(quote.mid, d)}`,
       `H4 trend: ${setup.trend}`,
@@ -1098,25 +1262,34 @@ async function analyzeMarket(symbol) {
       `M15 stage: ${setup.stage}`, `Next confirmation: ${opportunity.reason}`,
       "", "NO ENTRY YET — do not open a trade from this watch alert.",
       "An entry, SL and TP will be issued only after the complete trigger confirms."
-    ].join("\n");
-    return [
-      `📊 TMS FX SENTINEL — ${symbol}`, `🚨 CONFIRMED ${setup.side} SETUP`,
-      `Engine: ${STRATEGY_VERSION}`, `H4 trend: ${setup.trend}`,
-      `H1 structure: ${setup.structure.direction}`, `H1 liquidity sweep: ${setup.sweep.direction}`,
-      `Sweep age: ${setup.sweep.ageBars} H1 bars`, `Sweep time: ${formatTime(setup.sweep.time)}`,
-      `M15 displacement: ${formatTime(setup.fvg.displacementTime)}`,
-      `FVG confirmation: ${formatTime(setup.fvg.createdTime)}`,
-      `FVG zone: ${num(setup.fvg.low, d)} - ${num(setup.fvg.high, d)}`,
-      `Retest time: ${formatTime(setup.fvg.retestTime)}`,
-      `Entry: ${num(setup.entry, d)}`, `Stop loss: ${num(setup.stop, d)}`,
-      `Take profit: ${num(setup.target, d)}`, `Risk/reward: 1:${CONFIG.rewardRisk}`, "",
-      "Signal is based on completed candles. Check spread and execution before any trade.",
-      "Experimental research only. No orders are placed."
-    ].join("\n");
+    ].join("\n") };
+    return {
+      message: [
+        `📊 TMS FX SENTINEL — ${symbol}`, `🚨 CONFIRMED ${setup.side} SETUP`,
+        `Engine: ${STRATEGY_VERSION}`, `H4 trend: ${setup.trend}`,
+        `H1 structure: ${setup.structure.direction} (${setup.structure.type || "confirmed"})`,
+        `H1 liquidity sweep: ${setup.sweep.direction}`,
+        `Sweep age: ${setup.sweep.ageBars} H1 bars`, `Sweep time: ${formatTime(setup.sweep.time)}`,
+        `M15 displacement: ${formatTime(setup.fvg.displacementTime)}`,
+        `FVG confirmation: ${formatTime(setup.fvg.createdTime)}`,
+        `FVG zone: ${num(setup.fvg.low, d)} - ${num(setup.fvg.high, d)}`,
+        `Retest time: ${formatTime(setup.fvg.retestTime)}`,
+        `Entry: ${num(setup.entry, d)}`, `Stop loss: ${num(setup.stop, d)}`,
+        `Take profit: ${num(setup.target, d)}`, `Risk/reward: 1:${CONFIG.rewardRisk}`, "",
+        "Smart Money chart: attached when chart rendering is available.",
+        "Signal is based on completed candles. Check spread and execution before any trade.",
+        "Experimental research only. No orders are placed."
+      ].join("\n"),
+      chart: { symbol, candles: m15.slice(-60), setup }
+    };
   } catch (error) {
     console.error("Analysis error:", errorText(error));
-    return `⚠️ ${symbol}: Analysis unavailable.\n${errorText(error)}`;
+    return { message: `⚠️ ${symbol}: Analysis unavailable.\n${errorText(error)}`, chart: null };
   }
+}
+
+async function analyzeMarket(symbol) {
+  return (await analyzeMarketReport(symbol)).message;
 }
 
 async function scanAllMarkets() {
@@ -1693,7 +1866,10 @@ async function handleCommand(env, update) {
         : "No high-impact events available.");
     }
     if (command === "/history") return replyLong(env, chatId, await historyArchiveStatus(env));
-    if (command === "/analyze") return reply(env, chatId, await analyzeMarket(argument || "XAUUSD"));
+    if (command === "/analyze") {
+      const report = await analyzeMarketReport(argument || "XAUUSD");
+      return sendAnalysisReport(env, chatId, report);
+    }
     if (command === "/scan") return replyLong(env, chatId, await scanAllMarkets());
     if (command === "/backtest" && argument === "STATUS") {
       const page = await env.ALERTS.list({ prefix: "backtest-job:", limit: 100 });
