@@ -407,8 +407,43 @@ async function saveUser(env, chatId, user) {
   }
 }
 
+async function migrateSubscriberIndex(env) {
+  if (!hasKV(env) || await getKV(env, "subscribers-index-ready:v1")) return true;
+  const retryAfter = Number(await getKV(env, "subscribers-index-retry:v1") || 0);
+  if (retryAfter > Date.now()) return false;
+  const locked = await acquireBestEffortLock(env, "subscriber-index-migration", 30);
+  if (!locked) return false;
+  try {
+    if (await getKV(env, "subscribers-index-ready:v1")) return true;
+    const ids = [];
+    let cursor;
+    do {
+      const page = await env.ALERTS.list({
+        prefix: "user:", limit: 1000, ...(cursor ? { cursor } : {})
+      });
+      for (const item of page.keys || []) {
+        const chatId = item.name.slice(5);
+        const user = await getUser(env, chatId);
+        if (user?.notifications === true || user?.technicalSignals === true) ids.push(chatId);
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+      if (!page.list_complete && !cursor) throw new Error("Subscriber migration listing returned no cursor.");
+    } while (cursor);
+    await putKV(env, "subscribers:v1", JSON.stringify([...new Set(ids)]), { expirationTtl: 60 * 86400 });
+    await putKV(env, "subscribers-index-ready:v1", "1", { expirationTtl: 365 * 86400 });
+    return true;
+  } catch (error) {
+    console.error("One-time subscriber index migration deferred:", errorText(error));
+    await putKV(env, "subscribers-index-retry:v1", String(Date.now() + 60 * 60 * 1000), { expirationTtl: 3600 });
+    return false;
+  } finally {
+    await releaseLock(env, "subscriber-index-migration");
+  }
+}
+
 async function listSubscribers(env) {
   if (!hasKV(env)) return [];
+  await migrateSubscriberIndex(env);
   const raw = await getKV(env, "subscribers:v1");
   let chatIds = [];
   if (raw) {
