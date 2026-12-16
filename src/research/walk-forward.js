@@ -41,6 +41,23 @@ function summarize(results) {
     peak = Math.max(peak, equity);
     maxDrawdownR = Math.max(maxDrawdownR, peak - equity);
   }
+  const byRegime = {};
+  for (const regime of new Set(results.map(item => item.regime || "UNKNOWN"))) {
+    const group = results.filter(item => (item.regime || "UNKNOWN") === regime);
+    const completed = group.filter(item => item.status === "CLOSED");
+    const positive = completed.reduce((sum, item) => sum + Math.max(0, item.netR), 0);
+    const negative = completed.reduce((sum, item) => sum + Math.max(0, -item.netR), 0);
+    const groupNetR = completed.reduce((sum, item) => sum + item.netR, 0);
+    byRegime[regime] = {
+      candidates: group.length,
+      closedTrades: completed.length,
+      netR: groupNetR,
+      expectancyR: completed.length ? groupNetR / completed.length : null,
+      profitFactor: negative ? positive / negative : positive ? null : 0,
+      unresolved: group.filter(item => String(item.status).startsWith("UNRESOLVED")).length,
+      rejected: group.filter(item => item.status === "REJECTED").length
+    };
+  }
   return {
     candidates: results.length,
     closedTrades: closed.length,
@@ -50,7 +67,8 @@ function summarize(results) {
     expectancyR: closed.length ? netR / closed.length : null,
     profitFactor: grossLosses ? grossWins / grossLosses : grossWins ? null : 0,
     maxDrawdownR,
-    unresolved: results.filter(item => String(item.status).startsWith("UNRESOLVED")).length
+    unresolved: results.filter(item => String(item.status).startsWith("UNRESOLVED")).length,
+    byRegime
   };
 }
 
