@@ -253,7 +253,11 @@ export function runResearchBacktest({
       nextAvailableIndex = entryIndex;
       continue;
     }
-    const futureBars = m15.slice(entryIndex);
+    // Never allow a training/validation trade to consume candles beyond
+    // its own evaluation window. Window-end exposure remains unresolved.
+    const futureBars = m15.slice(entryIndex).filter(bar =>
+      bar.time + M15 <= evaluationEndMs
+    );
     const trade = simulateTrade({
       candidate,
       side: candidate.side,
