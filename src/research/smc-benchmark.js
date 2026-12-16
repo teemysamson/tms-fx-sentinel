@@ -197,7 +197,7 @@ function findFVGCreatedByDisplacement(bars, displacementIndex, side) {
   const middle = bars[displacementIndex];
   const third = bars[displacementIndex + 1];
   const duration = TF["15m"];
-  if (third.time - first.time > duration * 3) return null;
+  if (middle.time - first.time > duration * 1.5 ||\n      third.time - middle.time > duration * 1.5) return null;
   if (!isDisplacementAt(bars, displacementIndex, side)) return null;
   if (side === "BUY") {
     const low = first.high, high = third.low;
