@@ -31,11 +31,11 @@ function validateCosts(costs = {}) {
   return result;
 }
 
-function evaluateCandidate(strategy, input, regime) {
+function evaluateCandidate(strategy, input, regime, parameters = {}) {
   if (strategy === "SMC_FROZEN_BENCHMARK") return evaluateFrozenSMC(input);
   if (strategy === "TREND_CONTINUATION") return evaluateTrendContinuation(input, regime);
   if (strategy === "BREAKOUT_RETEST") return evaluateBreakoutRetest(input);
-  if (strategy === "MEAN_REVERSION") return evaluateMeanReversion(input, regime);
+  if (strategy === "MEAN_REVERSION") return evaluateMeanReversion(input, regime, parameters);
   if (strategy === "HYBRID") {
     const candidates = [
       evaluateTrendContinuation(input, regime),
@@ -231,7 +231,8 @@ export function runResearchBacktest({
   targetR = 2,
   evaluationStartMs = dataset?.coverage?.overlapStartMs,
   evaluationEndMs = dataset?.coverage?.overlapEndMs,
-  maxTrades = 500
+  maxTrades = 500,
+  strategyParameters = {}
 }) {
   if (!dataset?.usable) throw new TypeError("A usable dataset manifest is required.");
   if (!SUPPORTED.includes(strategy)) throw new TypeError(`Unsupported strategy: ${strategy}`);
@@ -268,9 +269,9 @@ export function runResearchBacktest({
       m15: m15.slice(0, index + 1),
       decisionTimeMs
     };
-    const regime = classifyMarketRegime(input);
+    const regime = classifyMarketRegime(input, strategyParameters);
     evaluatedBars++;
-    const candidate = evaluateCandidate(strategy, input, regime);
+    const candidate = evaluateCandidate(strategy, input, regime, strategyParameters);
     if (candidate.status !== "CANDIDATE") {
       rejectedSignals++;
       continue;
@@ -338,6 +339,7 @@ export function runResearchBacktest({
       exit: "Stop/target fills include adverse half-spread and slippage.",
       sameBarAmbiguity: "Stop-first.",
       targetR,
+      strategyParameters,
       strategyExitModel: strategy === "SMC_FROZEN_BENCHMARK"
         ? "Common research targetR; production staged TP1/TP2 exits are not modelled."
         : "Common research targetR.",
