@@ -190,10 +190,15 @@ export async function handleHeadwayIngest(request, env) {
     if (!existingValues[i]) continue;
     let existing;
     try { existing = JSON.parse(existingValues[i]); } catch {}
-    if (!existing || existing.dealId !== deals[i].dealId ||
-        existing.symbol !== deals[i].symbol ||
-        existing.closedAt !== deals[i].closedAt ||
-        existing.netProfit !== deals[i].netProfit) {
+    const fieldsToMatch = [
+      "dealId", "symbol", "side", "volume", "entryPrice", "exitPrice",
+      "openedAt", "closedAt", "profit", "commission", "swap", "fee",
+      "netProfit", "currency"
+    ];
+    const sameRecord = existing && fieldsToMatch.every(
+      field => existing[field] === deals[i][field]
+    );
+    if (!sameRecord) {
       return response({
         error: `Deal ID collision: ${deals[i].dealId}. Existing record was not changed.`
       }, 409);
