@@ -1,0 +1,43 @@
+name: Research validation
+
+on:
+  pull_request:
+    paths:
+      - "src/research/**"
+      - "tests/research-*.test.js"
+      - ".github/workflows/research-tests.yml"
+  push:
+    branches:
+      - main
+      - "research/**"
+    paths:
+      - "src/research/**"
+      - "tests/research-*.test.js"
+      - ".github/workflows/research-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  research-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download source archive
+        shell: bash
+        run: |
+          # Use the immutable event commit SHA. Branch names in this repo
+          # contain slashes, which are ambiguous in the archive URL path.
+          REF="${GITHUB_SHA}"
+          curl --fail --location --retry 3 \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${REF}" \
+            --output "${RUNNER_TEMP}/tms-source.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/tms-source.tar.gz" \
+            --strip-components=1 -C "${GITHUB_WORKSPACE}"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run isolated research tests
+        run: node --experimental-default-type=module --test tests/research-*.test.js
