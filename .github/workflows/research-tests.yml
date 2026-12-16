@@ -25,7 +25,9 @@ jobs:
       - name: Download source archive
         shell: bash
         run: |
-          REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          # Use the immutable event commit SHA. Branch names in this repo
+          # contain slashes, which are ambiguous in the archive URL path.
+          REF="${GITHUB_SHA}"
           curl --fail --location --retry 3 \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${REF}" \
             --output "${RUNNER_TEMP}/tms-source.tar.gz"
