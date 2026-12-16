@@ -804,8 +804,10 @@ async function runScheduled(env) {
 
     // Public channel is news-only and runs independently of subscriber settings.
     let news = [], events = [];
-    try { [news, events] = await Promise.all([getNews(), getCalendar()]); }
-    catch (error) { console.error("Scheduled data fetch failed:", errorText(error)); }
+    try { news = await getNews(); }
+    catch (error) { console.error("Scheduled market-news fetch failed:", errorText(error)); }
+    try { events = await getCalendar(); }
+    catch (error) { console.error("Scheduled calendar fetch failed:", errorText(error)); }
     try { await publishPublicChannelNews(env, news); }
     catch (error) { console.error("Public channel publisher failed:", errorText(error)); }
 
