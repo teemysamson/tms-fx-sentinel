@@ -232,8 +232,13 @@ function smartMoneyChartConfig(symbol, candles, setup) {
   if (setup.structure?.type === "BOS" && Number.isFinite(setup.structure.level)) {
     line("bos", setup.structure.level, "#38BDF8", "H1 BOS", [3, 3]);
   }
-  if (setup.fvg && Number.isFinite(setup.fvg.low) && Number.isFinite(setup.fvg.high)) {
-    const left = Math.max(0, setup.fvg.displacementIndex - offset);
+  if (setup.fvg && Number.isFinite(setup.fvg.low) && Number.isFinite(setup.fvg.high) &&
+      Number.isInteger(setup.fvg.displacementIndex) &&
+      setup.fvg.displacementIndex >= offset &&
+      setup.fvg.displacementIndex < candles.length) {
+    // Do not stretch an old FVG across the visible chart when its origin
+    // predates the 60-candle window. Only draw structures actually in view.
+    const left = setup.fvg.displacementIndex - offset;
     annotations.fvg = {
       type: "box", xMin: left, xMax: bars.length - 1,
       yMin: setup.fvg.low, yMax: setup.fvg.high,
