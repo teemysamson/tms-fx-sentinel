@@ -16,7 +16,9 @@ const CONFIG = {
   fvgSearchBars: 30,
   maxRiskAtr: 5,
   stopAtrBuffer: 0.15,
-  rewardRisk: 2,
+  tp1RewardRisk: 1.5,
+  rewardRisk: 3,
+  tp1CloseFraction: 0.5,
   notificationLockSeconds: 240,
   updateDedupSeconds: 86400,
   scheduledLockSeconds: 240,
@@ -222,7 +224,8 @@ function smartMoneyChartConfig(symbol, candles, setup) {
   };
   line("entry", setup.entry, "#E5B64B", "ENTRY");
   line("stop", setup.stop, "#E45B69", "STOP");
-  line("target", setup.target, "#20A879", "TP");
+  line("tp1", setup.tp1, "#36B37E", "TP1");
+  line("tp2", setup.tp2 || setup.target, "#20A879", "TP2");
   if (setup.sweep && Number.isFinite(setup.sweep.level)) {
     line("liquidity", setup.sweep.level, "#A78BFA", "LIQUIDITY", [5, 4]);
   }
@@ -1200,12 +1203,15 @@ function evaluateSetup(h4, h1, m15) {
   if (!Number.isFinite(risk) || risk <= 0 || risk > volatility * CONFIG.maxRiskAtr) {
     return { ...current, displacement: true, fvg: sequence, stage: "RISK", reason: "Risk validation failed." };
   }
-  const target = side === "BUY"
+  const tp1 = side === "BUY"
+    ? entry + risk * CONFIG.tp1RewardRisk
+    : entry - risk * CONFIG.tp1RewardRisk;
+  const tp2 = side === "BUY"
     ? entry + risk * CONFIG.rewardRisk
     : entry - risk * CONFIG.rewardRisk;
   return {
     side, trend, structure, sweep, displacement: true,
-    fvg: sequence, entry, stop, target, risk, volatility,
+    fvg: sequence, entry, stop, tp1, tp2, target: tp2, risk, volatility,
     signalTime: candleTime(signalCandle),
     stage: "CONFIRMED", reason: "All strategy conditions passed."
   };
@@ -1286,7 +1292,9 @@ async function analyzeMarketReport(symbol) {
         `FVG zone: ${num(setup.fvg.low, d)} - ${num(setup.fvg.high, d)}`,
         `Retest time: ${formatTime(setup.fvg.retestTime)}`,
         `Entry: ${num(setup.entry, d)}`, `Stop loss: ${num(setup.stop, d)}`,
-        `Take profit: ${num(setup.target, d)}`, `Risk/reward: 1:${CONFIG.rewardRisk}`, "",
+        `Take profit 1 (50%): ${num(setup.tp1, d)} (1:${CONFIG.tp1RewardRisk})`,
+        `Take profit 2 (remaining 50%): ${num(setup.tp2, d)} (1:${CONFIG.rewardRisk})`,
+        "Risk: 1R | TP1: 1.5R | TP2: 3R", "",
         "Smart Money chart: attached when chart rendering is available.",
         "Signal is based on completed candles. Check spread and execution before any trade.",
         "Experimental research only. No orders are placed."
@@ -1477,13 +1485,14 @@ async function backtestSymbol(env, symbol) {
     if (setup.side === "BUY") diagnostics.buySetups++;
     else diagnostics.sellSetups++;
 
-    const { entry, stop, target, risk } = setup;
-    if (![entry, stop, target, risk].every(Number.isFinite) || risk <= 0) {
+    const { entry, stop, tp1, tp2, risk } = setup;
+    if (![entry, stop, tp1, tp2, risk].every(Number.isFinite) || risk <= 0) {
       diagnostics.invalidRisk++;
       continue;
     }
 
     let outcome = null, exitIndex = -1, exitPrice = null, gapIndex = -1;
+    let tp1Hit = false, realizedR = 0;
     for (let j = i + 1; j < m15.length; j++) {
       const bar = m15[j];
       // A trade crossing a missing interval cannot be scored fairly.
@@ -1492,12 +1501,23 @@ async function backtestSymbol(env, symbol) {
         break;
       }
       const hitStop = setup.side === "BUY" ? bar.low <= stop : bar.high >= stop;
-      const hitTarget = setup.side === "BUY" ? bar.high >= target : bar.low <= target;
+      const hitTP1 = setup.side === "BUY" ? bar.high >= tp1 : bar.low <= tp1;
+      const hitTP2 = setup.side === "BUY" ? bar.high >= tp2 : bar.low <= tp2;
+      // OHLC bars cannot reveal intrabar order. If stop and a target are both
+      // touched before TP1, score the stop first (conservative assumption).
       if (hitStop) {
-        outcome = "LOSS"; exitIndex = j; exitPrice = stop; break;
+        outcome = tp1Hit ? "PARTIAL_STOP" : "LOSS";
+        realizedR += tp1Hit ? -(1 - CONFIG.tp1CloseFraction) : -1;
+        exitIndex = j; exitPrice = stop; break;
       }
-      if (hitTarget) {
-        outcome = "WIN"; exitIndex = j; exitPrice = target; break;
+      if (!tp1Hit && hitTP1) {
+        tp1Hit = true;
+        realizedR += CONFIG.tp1CloseFraction * CONFIG.tp1RewardRisk;
+      }
+      if (tp1Hit && hitTP2) {
+        outcome = "WIN";
+        realizedR += (1 - CONFIG.tp1CloseFraction) * CONFIG.rewardRisk;
+        exitIndex = j; exitPrice = tp2; break;
       }
     }
 
@@ -1507,8 +1527,8 @@ async function backtestSymbol(env, symbol) {
         unresolvedGap++;
         lastExitIndex = gapIndex;
         trades.push({
-          side: setup.side, entryTime: setup.signalTime, entry, stop, target,
-          outcome: "UNRESOLVED_GAP", resultR: null,
+          side: setup.side, entryTime: setup.signalTime, entry, stop, tp1, tp2,
+          outcome: "UNRESOLVED_GAP", resultR: null, realizedR, tp1Hit,
           note: "Price path crossed a missing M15 interval; later backtest periods continue."
         });
         continue;
@@ -1516,24 +1536,24 @@ async function backtestSymbol(env, symbol) {
       unresolvedEnd++;
       lastExitIndex = m15.length - 1;
       trades.push({
-        side: setup.side, entryTime: setup.signalTime, entry, stop, target,
-        outcome: "UNRESOLVED_END", resultR: null
+        side: setup.side, entryTime: setup.signalTime, entry, stop, tp1, tp2,
+        outcome: "UNRESOLVED_END", resultR: null, realizedR, tp1Hit
       });
       break;
     }
 
-    const resultR = outcome === "WIN" ? CONFIG.rewardRisk : -1;
+    const resultR = realizedR;
     trades.push({
       side: setup.side, entryTime: setup.signalTime,
       exitTime: candleTime(m15[exitIndex]), entry, exit: exitPrice,
-      stop, target, outcome, resultR
+      stop, tp1, tp2, outcome, resultR, tp1Hit
     });
-    if (outcome === "WIN") {
+    if (resultR > 0) {
       wins++;
-      grossWinR += CONFIG.rewardRisk;
+      grossWinR += resultR;
     } else {
       losses++;
-      grossLossR += 1;
+      grossLossR += Math.abs(resultR);
     }
     netR += resultR;
     equity += resultR;
