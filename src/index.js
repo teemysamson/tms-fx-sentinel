@@ -1434,7 +1434,7 @@ async function backtestSymbol(env, symbol) {
   }
 
   let wins = 0, losses = 0, unresolved = 0, unresolvedGap = 0, unresolvedEnd = 0, skipped = 0;
-  let netR = 0, grossWinR = 0, grossLossR = 0, equity = 0, peak = 0, maxDrawdown = 0;
+  let netR = 0, grossWinR = 0, grossLossR = 0, partialRealizedR = 0, unresolvedPartialTrades = 0, equity = 0, peak = 0, maxDrawdown = 0;
   let lastExitIndex = -1;
   const trades = [];
 
@@ -1523,6 +1523,13 @@ async function backtestSymbol(env, symbol) {
 
     if (!outcome) {
       unresolved++;
+      // TP1 is realized even when the remaining position cannot be scored
+      // because the data ends or contains a gap. Keep it separate from
+      // closed-trade netR so unresolved exposure is never called a closed win.
+      if (tp1Hit) {
+        partialRealizedR += realizedR;
+        unresolvedPartialTrades++;
+      }
       if (gapIndex >= 0) {
         unresolvedGap++;
         lastExitIndex = gapIndex;
@@ -1570,7 +1577,7 @@ async function backtestSymbol(env, symbol) {
   const averageSweepAge = sweepCount ? diagnostics.sweepAgeTotal / sweepCount : 0;
   return {
     symbol, wins, losses, unresolved, unresolvedGap, unresolvedEnd, skipped, closedTrades, winRate,
-    profitFactor, netR, expectancy, maxDrawdown, averageSweepAge,
+    profitFactor, netR, partialRealizedR, unresolvedPartialTrades, expectancy, maxDrawdown, averageSweepAge,
     diagnostics, trades
   };
 }
@@ -1656,8 +1663,9 @@ function backtestReport(result) {
     `Skipped: ${result.skipped}`, "",
     `Win rate: ${result.winRate.toFixed(2)}%`,
     `Profit factor: ${result.profitFactor === null ? "N/A" : result.profitFactor.toFixed(2)}`,
-    `Net result: ${result.netR.toFixed(2)}R`,
-    `Expectancy: ${result.expectancy.toFixed(3)}R`,
+    `Net result (closed trades): ${result.netR.toFixed(2)}R`,
+    `Realized TP1 on unresolved trades: ${result.partialRealizedR.toFixed(2)}R across ${result.unresolvedPartialTrades} trade(s)`,
+    `Expectancy (closed trades only): ${result.expectancy.toFixed(3)}R`,
     `Maximum drawdown: ${result.maxDrawdown.toFixed(2)}R`, "",
     "Sequence: H4 trend → H1 structure → H1 sweep → M15 displacement → FVG confirmation → later retest.",
     "Entry assumption: Retest candle close.",
