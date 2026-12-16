@@ -239,11 +239,25 @@ export function runResearchBacktest({
     }
 
     const entryIndex = index + 1;
+    const entryBar = m15[entryIndex];
+    // A missing interval between signal close and the next available bar means
+    // the intended next-open entry cannot be reconstructed reliably.
+    if (entryBar.time - signalBar.time > M15 * 1.5) {
+      trades.push({
+        strategy,
+        regime: regime.regime,
+        side: candidate.side,
+        status: "REJECTED",
+        reason: "Missing M15 interval between signal candle and next-open entry."
+      });
+      nextAvailableIndex = entryIndex;
+      continue;
+    }
     const futureBars = m15.slice(entryIndex);
     const trade = simulateTrade({
       candidate,
       side: candidate.side,
-      entryBar: m15[entryIndex],
+      entryBar,
       futureBars,
       costs: executionCosts,
       targetR
