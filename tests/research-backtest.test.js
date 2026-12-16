@@ -39,7 +39,7 @@ test("dataset manifest fingerprints identical canonical candle content determini
   const first = await createDatasetManifest(input);
   const second = await createDatasetManifest(input);
   assert.equal(first.fingerprint, second.fingerprint);
-  assert.equal(first.status, "PASS");
+  assert.equal(first.status, "PASS", JSON.stringify({ coverage: first.coverage, diagnostics: first.diagnostics }));
   assert.equal(first.symbol, "EURUSD");
 });
 
