@@ -585,52 +585,78 @@ async function runTechnicalSignalAlerts(env, subscribers) {
   for (const symbol of SYMBOLS) {
     let report;
     try { report = await analyzeMarketReport(symbol); }
-    catch (error) { console.error("Technical signal scan failed:", symbol, errorText(error)); continue; }
+    catch (error) {
+      console.error("Technical signal scan failed:", symbol, errorText(error));
+      continue;
+    }
     const message = report.message;
-    if (!message.includes("OPPORTUNITY — WATCH") && !message.includes("CONFIRMED BUY SETUP") &&
+    if (!message.includes("OPPORTUNITY — WATCH") &&
+        !message.includes("CONFIRMED BUY SETUP") &&
         !message.includes("CONFIRMED SELL SETUP")) continue;
+
     let chartBytes = null;
     let chartAttempted = false;
     const signatureParts = message.split("\n").filter(line =>
-      line.includes("OPPORTUNITY — WATCH") || line.includes("CONFIRMED BUY SETUP") ||
-      line.includes("CONFIRMED SELL SETUP") || line.startsWith("H1 liquidity sweep:") ||
-      line.startsWith("M15 stage:") || line.startsWith("Entry:"));
+      line.includes("OPPORTUNITY — WATCH") ||
+      line.includes("CONFIRMED BUY SETUP") ||
+      line.includes("CONFIRMED SELL SETUP") ||
+      line.startsWith("H1 liquidity sweep:") ||
+      line.startsWith("M15 stage:") ||
+      line.startsWith("Entry:"));
     const signature = `${symbol}:${signatureParts.join("|")}`;
+
     for (const target of targets) {
-      const user = target.user; user.signalSeen ||= [];
-      if (user.signalSeen.includes(signature)) continue;
-      const delivered = report.chart
-        ? await (async () => {
-            if (!chartAttempted) {
-              chartAttempted = true;
-              try {
-                chartBytes = await renderSmartMoneyChart(
-                  report.chart.symbol, report.chart.candles, report.chart.setup
-                );
-              } catch (error) {
-                console.error("Signal chart rendering failed:", errorText(error));
-              }
-            }
-            if (chartBytes) {
-              try {
-                await sendPhoto(env.TELEGRAM_BOT_TOKEN, target.chatId, chartBytes,
-                  `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`);
-              } catch (error) {
-                console.error("Signal chart delivery failed:", target.chatId, errorText(error));
-              }
-            }
-            return notifyUser(env, target.chatId, message);
-          })()
-        : await notifyUser(env, target.chatId, message);
-      if (delivered) {
-        user.signalSeen = uniqueList([...user.signalSeen, signature], 300);
+      const user = target.user;
+      user.signalSeen ||= [];
+      user.chartSeen ||= [];
+      let changed = false;
+
+      // Text and chart delivery are tracked independently. A failed photo is
+      // retried next scan without duplicating a text alert already delivered;
+      // a failed text is retried without re-sending a successful photo.
+      if (report.chart && !user.chartSeen.includes(signature)) {
+        if (!chartAttempted) {
+          chartAttempted = true;
+          try {
+            chartBytes = await renderSmartMoneyChart(
+              report.chart.symbol, report.chart.candles, report.chart.setup
+            );
+          } catch (error) {
+            console.error("Signal chart rendering failed:", errorText(error));
+          }
+        }
+        if (chartBytes) {
+          try {
+            await sendPhoto(
+              env.TELEGRAM_BOT_TOKEN,
+              target.chatId,
+              chartBytes,
+              `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`
+            );
+            user.chartSeen = uniqueList([...user.chartSeen, signature], 300);
+            changed = true;
+          } catch (error) {
+            console.error("Signal chart delivery failed:", target.chatId, errorText(error));
+          }
+        }
+      }
+
+      if (!user.signalSeen.includes(signature)) {
+        if (await notifyUser(env, target.chatId, message)) {
+          user.signalSeen = uniqueList([...user.signalSeen, signature], 300);
+          changed = true;
+        }
+      }
+
+      if (changed) {
         try { await saveUser(env, target.chatId, user); }
-        catch (error) { console.error("Signal dedup save failed:", target.chatId, errorText(error)); }
+        catch (error) {
+          console.error("Signal delivery state save failed:", target.chatId, errorText(error));
+        }
       }
     }
   }
 }
-
 async function runScheduled(env) {
   if (!hasKV(env)) return;
   const locked = await acquireBestEffortLock(
