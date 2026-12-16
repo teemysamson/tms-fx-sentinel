@@ -1621,7 +1621,7 @@ async function handleCommand(env, update) {
         "/signals — Strategy status", "/autonotify — News/calendar alerts",
         "/signalnotify — Automatic BUY/SELL alerts", "/stopsignals — Stop technical alerts",
         "/stopnotify — Stop news/calendar alerts", "/notifystatus — Alert status",
-        "/status — Bot status", "/help — Commands"
+        "/history — Archived candle coverage", "/status — Bot status", "/help — Commands"
       ].join("\n"));
     }
     if (command === "/help") {
@@ -1630,7 +1630,7 @@ async function handleCommand(env, update) {
         "/market", "/gold", "/forex", "/news", "/calendar",
         "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
         "/backtest all", "/signals", "/autonotify", "/signalnotify",
-        "/stopsignals", "/stopnotify", "/notifystatus", "/status"
+        "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status"
       ].join("\n"));
     }
     if (command === "/market") return replyLong(env, chatId, await marketMessage(SYMBOLS));
@@ -1660,7 +1660,7 @@ async function handleCommand(env, update) {
         return reply(env, chatId, "Unsupported symbol. Use /backtest XAUUSD or /backtest EURUSD.");
       }
       await reply(env, chatId, `⏳ Running ${STRATEGY_VERSION} backtest for ${symbol}...`);
-      return replyLong(env, chatId, backtestReport(await backtestSymbol(symbol)));
+      return replyLong(env, chatId, backtestReport(await backtestSymbol(env, symbol)));
     }
     if (command === "/autonotify") {
       return reply(env, chatId, await activateNotifications(env, chatId));
