@@ -129,7 +129,7 @@ export function buildWalkForwardFolds(dataset, options = {}) {
     }
     folds.push({
       index: index + 1,
-      train: { startMs, endMs: trainEndMs - embargoMs },
+      train: { startMs, endMs: trainEndMs },
       validation: { startMs: validationStartMs, endMs: validationEndMs },
       test: { startMs: testStartMs, endMs: testEndMs },
       embargoMs,
