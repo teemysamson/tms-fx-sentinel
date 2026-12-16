@@ -386,7 +386,7 @@ async function updateStringIndex(env, key, value, shouldInclude, lockName) {
       const set = new Set(values);
       if (shouldInclude) set.add(String(value));
       else set.delete(String(value));
-      await putKV(env, key, JSON.stringify([...set]), { expirationTtl: 60 * 86400 });
+      await putKV(env, key, JSON.stringify([...set]));
       return true;
     } finally {
       await releaseLock(env, lockName);
@@ -429,8 +429,17 @@ async function migrateSubscriberIndex(env) {
       cursor = page.list_complete ? undefined : page.cursor;
       if (!page.list_complete && !cursor) throw new Error("Subscriber migration listing returned no cursor.");
     } while (cursor);
-    await putKV(env, "subscribers:v1", JSON.stringify([...new Set(ids)]), { expirationTtl: 60 * 86400 });
-    await putKV(env, "subscribers-index-ready:v1", "1", { expirationTtl: 365 * 86400 });
+    // Preserve subscriber changes made while the legacy scan was running.
+    const currentRaw = await getKV(env, "subscribers:v1");
+    if (currentRaw) {
+      try {
+        const current = JSON.parse(currentRaw);
+        if (Array.isArray(current)) ids.push(...current.map(String));
+      } catch { console.error("Invalid existing subscriber index during migration."); }
+    }
+    await putKV(env, "subscribers:v1", JSON.stringify([...new Set(ids)]));
+    // Keep the index and migration marker durable together.
+    await putKV(env, "subscribers-index-ready:v1", "1");
     return true;
   } catch (error) {
     console.error("One-time subscriber index migration deferred:", errorText(error));
