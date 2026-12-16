@@ -399,7 +399,12 @@ async function updateStringIndex(env, key, value, shouldInclude, lockName) {
 async function saveUser(env, chatId, user) {
   await putKV(env, `user:${chatId}`, JSON.stringify(user));
   const active = user?.notifications === true || user?.technicalSignals === true;
-  await updateStringIndex(env, "subscribers:v1", chatId, active, "subscriber-index");
+  try {
+    await updateStringIndex(env, "subscribers:v1", chatId, active, "subscriber-index");
+  } catch (error) {
+    // User settings are already saved; index maintenance must not break the command.
+    console.error("Subscriber index update failed:", errorText(error));
+  }
 }
 
 async function listSubscribers(env) {
