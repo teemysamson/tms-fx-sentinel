@@ -61,10 +61,11 @@ function efficiencyRatio(bars, period = 20) {
 }
 
 function volatilityRatio(bars, period = 14, baseline = 50) {
-  if (bars.length < baseline + 1) return null;
+  // Compare the latest ATR window with a separate, non-overlapping baseline.
+  if (bars.length < baseline + period + 1) return null;
   const ranges = trueRanges(bars);
   const current = average(ranges.slice(-period));
-  const reference = median(ranges.slice(-(baseline + 1), -1));
+  const reference = median(ranges.slice(-(baseline + period), -period));
   return reference > 0 ? current / reference : null;
 }
 
@@ -118,6 +119,17 @@ export function classifyMarketRegime(input) {
   const h1ER = efficiencyRatio(h1, 20);
   const volRatio = volatilityRatio(m15);
 
+  // Extreme volatility is a hard risk veto. A breakout-shaped candle pattern
+  // must not bypass this regime gate.
+  if (volRatio !== null && volRatio >= 2.2) {
+    return {
+      regime: "HIGH_VOLATILITY",
+      direction: "NEUTRAL",
+      reason: "Recent M15 true range is at least 2.2 times the prior non-overlapping baseline median.",
+      metrics: { h1EfficiencyRatio: h1ER, volatilityRatio: volRatio }
+    };
+  }
+
   const breakoutIndex = m15.length - 2;
   const breakoutBar = m15[breakoutIndex];
   const latestM15 = m15.at(-1);
@@ -134,15 +146,6 @@ export function classifyMarketRegime(input) {
       regime: "BREAKOUT_EXPANSION",
       direction: bullishBreakout ? "BULLISH" : "BEARISH",
       reason: "A completed M15 breakout was followed by a confirming retest.",
-      metrics: { h1EfficiencyRatio: h1ER, volatilityRatio: volRatio }
-    };
-  }
-
-  if (volRatio !== null && volRatio >= 2.2) {
-    return {
-      regime: "HIGH_VOLATILITY",
-      direction: "NEUTRAL",
-      reason: "Recent M15 true range is at least 2.2 times its baseline median.",
       metrics: { h1EfficiencyRatio: h1ER, volatilityRatio: volRatio }
     };
   }
