@@ -13,9 +13,10 @@ import {
   selectHybridCandidate
 } from "./strategy-lab.js";
 import { RESEARCH_TIMEFRAME_MS } from "./data-quality.js";
+import { evaluateFrozenSMC, FROZEN_SMC_VERSION } from "./smc-benchmark.js";
 
 const M15 = RESEARCH_TIMEFRAME_MS["15m"];
-const SUPPORTED = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "HYBRID"];
+const SUPPORTED = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "HYBRID"];
 
 function validateCosts(costs = {}) {
   const result = {
@@ -30,10 +31,11 @@ function validateCosts(costs = {}) {
   return result;
 }
 
-function evaluateCandidate(strategy, input, regime) {
+function evaluateCandidate(strategy, input, regime, parameters = {}) {
+  if (strategy === "SMC_FROZEN_BENCHMARK") return evaluateFrozenSMC(input);
   if (strategy === "TREND_CONTINUATION") return evaluateTrendContinuation(input, regime);
   if (strategy === "BREAKOUT_RETEST") return evaluateBreakoutRetest(input);
-  if (strategy === "MEAN_REVERSION") return evaluateMeanReversion(input, regime);
+  if (strategy === "MEAN_REVERSION") return evaluateMeanReversion(input, regime, parameters);
   if (strategy === "HYBRID") {
     const candidates = [
       evaluateTrendContinuation(input, regime),
@@ -142,6 +144,41 @@ function simulateTrade({ candidate, side, entryBar, futureBars, costs, targetR }
   };
 }
 
+export function summarizeRegimeBreakdown(trades) {
+  const groups = new Map();
+  for (const trade of trades) {
+    const regime = trade.regime || "UNKNOWN";
+    if (!groups.has(regime)) groups.set(regime, []);
+    groups.get(regime).push(trade);
+  }
+  return Object.fromEntries([...groups.entries()].map(([regime, items]) => {
+    const closed = items.filter(item => item.status === "CLOSED");
+    const wins = closed.filter(item => item.netR > 0);
+    const netWins = closed.reduce((sum, item) => sum + Math.max(0, item.netR), 0);
+    const netLosses = closed.reduce((sum, item) => sum + Math.max(0, -item.netR), 0);
+    const netR = closed.reduce((sum, item) => sum + item.netR, 0);
+    let equity = 0, peak = 0, maxDrawdownR = 0;
+    for (const item of closed) {
+      equity += item.netR;
+      peak = Math.max(peak, equity);
+      maxDrawdownR = Math.max(maxDrawdownR, peak - equity);
+    }
+    return [regime, {
+      candidates: items.length,
+      closedTrades: closed.length,
+      wins: wins.length,
+      losses: closed.length - wins.length,
+      winRatePct: closed.length ? wins.length / closed.length * 100 : 0,
+      netProfitFactor: netLosses ? netWins / netLosses : netWins ? null : 0,
+      netR,
+      netExpectancyR: closed.length ? netR / closed.length : 0,
+      maxDrawdownR,
+      unresolved: items.filter(item => item.status.startsWith("UNRESOLVED")).length,
+      rejected: items.filter(item => item.status === "REJECTED").length
+    }];
+  }));
+}
+
 function summarizeTrades(trades) {
   const closed = trades.filter(trade => trade.status === "CLOSED");
   const wins = closed.filter(trade => trade.netR > 0);
@@ -194,7 +231,8 @@ export function runResearchBacktest({
   targetR = 2,
   evaluationStartMs = dataset?.coverage?.overlapStartMs,
   evaluationEndMs = dataset?.coverage?.overlapEndMs,
-  maxTrades = 500
+  maxTrades = 500,
+  strategyParameters = {}
 }) {
   if (!dataset?.usable) throw new TypeError("A usable dataset manifest is required.");
   if (!SUPPORTED.includes(strategy)) throw new TypeError(`Unsupported strategy: ${strategy}`);
@@ -206,6 +244,7 @@ export function runResearchBacktest({
     return {
       symbol: dataset.symbol,
       strategy,
+      benchmarkVersion: strategy === "SMC_FROZEN_BENCHMARK" ? FROZEN_SMC_VERSION : null,
       status: "INSUFFICIENT_HISTORY",
       fingerprint: dataset.fingerprint,
       trades: [],
@@ -230,9 +269,9 @@ export function runResearchBacktest({
       m15: m15.slice(0, index + 1),
       decisionTimeMs
     };
-    const regime = classifyMarketRegime(input);
+    const regime = classifyMarketRegime(input, strategyParameters);
     evaluatedBars++;
-    const candidate = evaluateCandidate(strategy, input, regime);
+    const candidate = evaluateCandidate(strategy, input, regime, strategyParameters);
     if (candidate.status !== "CANDIDATE") {
       rejectedSignals++;
       continue;
@@ -285,9 +324,13 @@ export function runResearchBacktest({
     }
   }
 
+  const metrics = summarizeTrades(trades);
+  metrics.byRegime = summarizeRegimeBreakdown(trades);
+
   return {
     symbol: dataset.symbol,
     strategy,
+    benchmarkVersion: strategy === "SMC_FROZEN_BENCHMARK" ? FROZEN_SMC_VERSION : null,
     status: "COMPLETED",
     fingerprint: dataset.fingerprint,
     evaluation: { startMs: evaluationStartMs, endMs: evaluationEndMs },
@@ -296,17 +339,21 @@ export function runResearchBacktest({
       exit: "Stop/target fills include adverse half-spread and slippage.",
       sameBarAmbiguity: "Stop-first.",
       targetR,
+      strategyParameters,
+      strategyExitModel: strategy === "SMC_FROZEN_BENCHMARK"
+        ? "Common research targetR; production staged TP1/TP2 exits are not modelled."
+        : "Common research targetR.",
       costs: executionCosts,
       noBrokerSpecificExecutionModel: true
     },
     diagnostics: { evaluatedBars, rejectedSignals },
-    metrics: summarizeTrades(trades),
+    metrics,
     trades
   };
 }
 
 export function compareResearchStrategies(options) {
-  const strategies = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "HYBRID"];
+  const strategies = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "HYBRID"];
   const results = strategies.map(strategy => runResearchBacktest({ ...options, strategy }));
   return {
     symbol: options.dataset.symbol,

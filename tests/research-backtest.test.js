@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDatasetManifest, splitDatasetChronologically } from "../src/research/dataset-manifest.js";
-import { runResearchBacktest, compareResearchStrategies } from "../src/research/backtest.js";
+import { runResearchBacktest, compareResearchStrategies, summarizeRegimeBreakdown } from "../src/research/backtest.js";
+import { evaluateFrozenSMC, FROZEN_SMC_VERSION } from "../src/research/smc-benchmark.js";
 
 const M15 = 15 * 60 * 1000;
 const H1 = 60 * 60 * 1000;
@@ -33,6 +34,53 @@ function datasetInput({ h4, h1, m15 } = {}) {
     }
   };
 }
+
+test("frozen SMC benchmark rejects insufficient fully closed history", () => {
+  const result = evaluateFrozenSMC({
+    decisionTimeMs: start + 500 * H4,
+    h4: makeBars(109, H4),
+    h1: makeBars(100, H1),
+    m15: makeBars(200, M15)
+  });
+  assert.equal(result.status, "REJECTED");
+  assert.equal(result.stage, "HISTORY");
+  assert.equal(result.benchmarkVersion, FROZEN_SMC_VERSION);
+});
+
+test("frozen SMC benchmark ignores candles that have not closed at decision time", () => {
+  const decisionTimeMs = start + 120 * H4;
+  const input = {
+    decisionTimeMs,
+    h4: makeBars(120, H4, i => 1.1 + i * 0.0001),
+    h1: makeBars(500, H1, i => 1.1 + i * 0.00002),
+    m15: makeBars(2000, M15, i => 1.1 + i * 0.000005)
+  };
+  const baseline = evaluateFrozenSMC(input);
+  const withFuture = evaluateFrozenSMC({
+    ...input,
+    h4: [...input.h4, { time: decisionTimeMs, open: 1.2, high: 1.21, low: 1.19, close: 1.205 }],
+    h1: [...input.h1, { time: decisionTimeMs, open: 1.2, high: 1.21, low: 1.19, close: 1.205 }],
+    m15: [...input.m15, { time: decisionTimeMs, open: 1.2, high: 1.21, low: 1.19, close: 1.205 }]
+  });
+  assert.deepEqual(withFuture, baseline);
+});
+
+test("regime breakdown reports closed performance and unresolved/rejected counts separately", () => {
+  const result = summarizeRegimeBreakdown([
+    { regime: "TREND_UP", status: "CLOSED", netR: 2, grossR: 2.1 },
+    { regime: "TREND_UP", status: "CLOSED", netR: -1, grossR: -0.9 },
+    { regime: "TREND_UP", status: "UNRESOLVED_END" },
+    { regime: "RANGE", status: "REJECTED" }
+  ]);
+  assert.equal(result.TREND_UP.candidates, 3);
+  assert.equal(result.TREND_UP.closedTrades, 2);
+  assert.equal(result.TREND_UP.wins, 1);
+  assert.equal(result.TREND_UP.losses, 1);
+  assert.equal(result.TREND_UP.netR, 1);
+  assert.equal(result.TREND_UP.unresolved, 1);
+  assert.equal(result.RANGE.rejected, 1);
+  assert.equal(result.RANGE.closedTrades, 0);
+});
 
 test("dataset manifest fingerprints identical canonical candle content deterministically", async () => {
   const input = datasetInput();
@@ -123,10 +171,10 @@ test("backtest result is tied to the dataset fingerprint and reports costs", asy
 test("comparison runs all specialists and hybrid against the same dataset fingerprint", async () => {
   const dataset = await createDatasetManifest(datasetInput());
   const result = compareResearchStrategies({ dataset });
-  assert.equal(result.results.length, 4);
+  assert.equal(result.results.length, 5);
   assert.ok(result.results.every(item => item.fingerprint === dataset.fingerprint));
   assert.deepEqual(result.comparison.map(item => item.strategy), [
-    "TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "HYBRID"
+    "TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "HYBRID"
   ]);
 });
 

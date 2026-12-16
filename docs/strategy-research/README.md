@@ -113,10 +113,10 @@ If a candidate fails, retain it as a research result; do not relax gates simply 
 
 - **R0:** Data-quality and no-lookahead utilities (isolated; unit tested).
 - **R1:** Reproducible dataset manifests and benchmark backtest harness.
-- **R2:** Standalone trend, breakout and range specialists.
-- **R3:** Frozen SMC benchmark and apples-to-apples comparison.
-- **R4:** Regime classifier and hybrid selector.
-- **R5:** Costs, walk-forward, uncertainty and robustness report.
+- **R2:** Frozen SMC benchmark adapter and apples-to-apples five-arm comparison.
+- **R3:** Regime classifier and hybrid selector audit, including regime-conditioned specialist results.
+- **R4:** Walk-forward evaluation, uncertainty and parameter-sensitivity report.
+- **R5:** Archive export/runner integration with reproducible source manifests and broker-calibrated costs.
 - **R6:** Shadow/demo observation only after research acceptance.
 
 No research milestone authorizes a production deployment. Production integration requires separate review and explicit approval.
