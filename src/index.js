@@ -1482,7 +1482,10 @@ async function enqueueBacktestAll(env, chatId, updateId) {
     symbols: SYMBOLS,
     createdAt: new Date().toISOString(),
     status: "queued",
-    finalSent: false
+    finalSent: false,
+    symbolsCompleted: [],
+    symbolsFailed: [],
+    symbolDispatchedAt: Object.fromEntries(SYMBOLS.map(symbol => [symbol, Date.now()]))
   };
   await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
 
@@ -1493,8 +1496,7 @@ async function enqueueBacktestAll(env, chatId, updateId) {
           type: "backtest_symbol",
           jobId,
           symbol,
-          chatId: String(chatId),
-          finalizer: index === SYMBOLS.length - 1
+          chatId: String(chatId)
         }
       }))
     );
@@ -1506,30 +1508,58 @@ async function enqueueBacktestAll(env, chatId, updateId) {
   return "⏳ Full backtest queued for all eight instruments. You can continue using the bot; I’ll send the combined report when it finishes.";
 }
 
+async function finalizeBacktestJob(env, jobKey, job) {
+  if (job.finalSent || job.finalizing) return false;
+  const reports = [];
+  for (const symbol of SYMBOLS) {
+    const report = await getKV(env, `backtest-report:${job.jobId}:${symbol}`);
+    if (!report) return false;
+    reports.push(report);
+  }
+  // KV has no atomic compare-and-set. This short-lived claim reduces duplicate
+  // finalizers; recovery clears stale claims if a Worker is interrupted.
+  const now = Date.now();
+  if (job.finalizingAt && now - job.finalizingAt < 10 * 60 * 1000) return false;
+  job.finalizing = true;
+  job.finalizingAt = now;
+  job.status = "finalizing";
+  await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+  const fullReport = [
+    "📡 TMS FX SENTINEL — FULL BACKTEST",
+    `Engine: ${STRATEGY_VERSION}`, "",
+    reports.join("\n\n━━━━━━━━━━━━━━\n\n")
+  ].join("\n");
+  await replyLong(env, job.chatId, fullReport);
+  job.finalSent = true;
+  job.finalizing = false;
+  job.status = "completed";
+  job.completedAt = new Date().toISOString();
+  await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+  return true;
+}
+
 async function processBacktestQueue(batch, env) {
   for (const message of batch.messages) {
     try {
       const body = message.body || {};
-      if (body.type !== "backtest_symbol" ||
-          !body.jobId || !SYMBOLS.includes(body.symbol)) {
+      if (body.type !== "backtest_symbol" || !body.jobId || !SYMBOLS.includes(body.symbol)) {
         message.ack();
         continue;
       }
-
       const jobKey = `backtest-job:${body.jobId}`;
       const rawJob = await getKV(env, jobKey);
       if (!rawJob) {
-        // KV is eventually consistent. Retry instead of discarding a message
-        // when its job record has not replicated to the consumer's location.
         message.retry({ delaySeconds: 30 });
         continue;
       }
       const job = JSON.parse(rawJob);
-      if (job.status === "completed") {
+      if (job.status === "completed" || job.finalSent) {
         message.ack();
         continue;
       }
-
+      job.status = "running";
+      job.startedAt ||= new Date().toISOString();
+      job.updatedAt = new Date().toISOString();
       const reportKey = `backtest-report:${body.jobId}:${body.symbol}`;
       let report = await getKV(env, reportKey);
       if (!report) {
@@ -1540,41 +1570,54 @@ async function processBacktestQueue(batch, env) {
         }
         await putKV(env, reportKey, report, { expirationTtl: 86400 });
       }
-
-      const reports = [];
-      for (const symbol of SYMBOLS) {
-        reports.push(await getKV(env, `backtest-report:${body.jobId}:${symbol}`));
-      }
-
-      if (body.finalizer) {
-        // Only the designated finalizer waits for cross-location KV visibility.
-        // Other symbol messages can finish independently.
-        if (!reports.every(Boolean)) {
-          message.retry({ delaySeconds: 30 });
-          continue;
-        }
-
-        if (!job.finalSent) {
-          const fullReport = [
-            "📡 TMS FX SENTINEL — FULL BACKTEST",
-            `Engine: ${STRATEGY_VERSION}`,
-            "",
-            reports.join("\n\n━━━━━━━━━━━━━━\n\n")
-          ].join("\n");
-          await replyLong(env, job.chatId || body.chatId, fullReport);
-          job.finalSent = true;
-          job.status = "completed";
-          job.completedAt = new Date().toISOString();
-          await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
-        }
-      }
-
+      job.symbolsCompleted = uniqueList([...(job.symbolsCompleted || []), body.symbol], SYMBOLS.length);
+      job.symbolsFailed = job.symbolsFailed || [];
+      await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+      await finalizeBacktestJob(env, jobKey, job);
       message.ack();
     } catch (error) {
       console.error("Backtest queue message failed:", errorText(error));
       message.retry({ delaySeconds: 30 });
     }
   }
+}
+
+async function recoverBacktestJobs(env) {
+  if (!hasKV(env) || !env.BACKTEST_QUEUE) return;
+  let cursor;
+  do {
+    const page = await env.ALERTS.list({ prefix: "backtest-job:", limit: 100, ...(cursor ? { cursor } : {}) });
+    for (const item of page.keys || []) {
+      const raw = await getKV(env, item.name);
+      if (!raw) continue;
+      let job;
+      try { job = JSON.parse(raw); } catch { continue; }
+      if (!job?.jobId || !job.chatId || job.finalSent || job.status === "completed") continue;
+      const age = Date.now() - Date.parse(job.updatedAt || job.createdAt || 0);
+      if (job.status === "finalizing" && age < 10 * 60 * 1000) continue;
+      const completed = new Set(job.symbolsCompleted || []);
+      const dispatched = job.symbolDispatchedAt || {};
+      const now = Date.now();
+      const missing = SYMBOLS.filter(symbol => !completed.has(symbol));
+      for (const symbol of missing) {
+        if (dispatched[symbol] && now - dispatched[symbol] < 10 * 60 * 1000) continue;
+        await env.BACKTEST_QUEUE.send({
+          type: "backtest_symbol", jobId: job.jobId, symbol, chatId: job.chatId
+        });
+        dispatched[symbol] = now;
+      }
+      job.symbolDispatchedAt = dispatched;
+      job.status = "running";
+      job.updatedAt = new Date().toISOString();
+      if (job.finalizingAt && now - job.finalizingAt >= 10 * 60 * 1000) {
+        job.finalizing = false;
+        job.finalizingAt = null;
+      }
+      await putKV(env, item.name, JSON.stringify(job), { expirationTtl: 86400 });
+      if (missing.length === 0) await finalizeBacktestJob(env, item.name, job);
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
 }
 
 async function backtestAll(env) {
@@ -1618,6 +1661,7 @@ async function handleCommand(env, update) {
         "/scan — Scan all eight instruments",
         "/backtest XAUUSD — Backtest one instrument",
         "/backtest all — Backtest all instruments",
+        "/backtest status — Check full-backtest progress",
         "/signals — Strategy status", "/autonotify — News/calendar alerts",
         "/signalnotify — Automatic BUY/SELL alerts", "/stopsignals — Stop technical alerts",
         "/stopnotify — Stop news/calendar alerts", "/notifystatus — Alert status",
@@ -1629,7 +1673,7 @@ async function handleCommand(env, update) {
         "📖 TMS FX SENTINEL COMMANDS", "",
         "/market", "/gold", "/forex", "/news", "/calendar",
         "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
-        "/backtest all", "/signals", "/autonotify", "/signalnotify",
+        "/backtest all", "/backtest status", "/signals", "/autonotify", "/signalnotify",
         "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status"
       ].join("\n"));
     }
@@ -1651,6 +1695,21 @@ async function handleCommand(env, update) {
     if (command === "/history") return replyLong(env, chatId, await historyArchiveStatus(env));
     if (command === "/analyze") return reply(env, chatId, await analyzeMarket(argument || "XAUUSD"));
     if (command === "/scan") return replyLong(env, chatId, await scanAllMarkets());
+    if (command === "/backtest" && argument === "STATUS") {
+      const page = await env.ALERTS.list({ prefix: "backtest-job:", limit: 100 });
+      const jobs = [];
+      for (const item of (page.keys || []).slice(-5).reverse()) {
+        const raw = await getKV(env, item.name);
+        if (!raw) continue;
+        try {
+          const job = JSON.parse(raw);
+          if (String(job.chatId) !== String(chatId)) continue;
+          const done = (job.symbolsCompleted || []).length;
+          jobs.push(`Job ${job.jobId}: ${job.status || "unknown"} — ${done}/${SYMBOLS.length} instruments`);
+        } catch {}
+      }
+      return reply(env, chatId, jobs.length ? ["📊 BACKTEST JOB STATUS", ...jobs].join("\n") : "No recent backtest jobs found.");
+    }
     if (command === "/backtest") {
       if (argument === "ALL") {
         return reply(env, chatId, await enqueueBacktestAll(env, chatId, update.update_id));
@@ -1820,8 +1879,9 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runScheduled(env).catch(error => {
-      console.error("Scheduled worker failure:", errorText(error));
-    }));
+    ctx.waitUntil(Promise.all([
+      runScheduled(env).catch(error => console.error("Scheduled worker failure:", errorText(error))),
+      recoverBacktestJobs(env).catch(error => console.error("Backtest recovery failure:", errorText(error)))
+    ]));
   }
 };
