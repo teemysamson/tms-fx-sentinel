@@ -208,6 +208,7 @@ export function runResearchBacktest({
     return {
       symbol: dataset.symbol,
       strategy,
+      benchmarkVersion: strategy === "SMC_FROZEN_BENCHMARK" ? FROZEN_SMC_VERSION : null,
       status: "INSUFFICIENT_HISTORY",
       fingerprint: dataset.fingerprint,
       trades: [],
@@ -290,6 +291,7 @@ export function runResearchBacktest({
   return {
     symbol: dataset.symbol,
     strategy,
+    benchmarkVersion: strategy === "SMC_FROZEN_BENCHMARK" ? FROZEN_SMC_VERSION : null,
     status: "COMPLETED",
     fingerprint: dataset.fingerprint,
     evaluation: { startMs: evaluationStartMs, endMs: evaluationEndMs },
@@ -298,6 +300,9 @@ export function runResearchBacktest({
       exit: "Stop/target fills include adverse half-spread and slippage.",
       sameBarAmbiguity: "Stop-first.",
       targetR,
+      strategyExitModel: strategy === "SMC_FROZEN_BENCHMARK"
+        ? "Common research targetR; production staged TP1/TP2 exits are not modelled."
+        : "Common research targetR.",
       costs: executionCosts,
       noBrokerSpecificExecutionModel: true
     },
