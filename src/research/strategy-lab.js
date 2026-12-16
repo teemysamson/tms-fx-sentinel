@@ -188,7 +188,7 @@ export function classifyMarketRegime(input, parameters = {}) {
     };
   }
 
-  if (h4Down && h1Down && h1ER !== null && h1ER >= 0.30) {
+  if (h4Down && h1Down && h1ER !== null && h1ER >= trendEfficiencyMin) {
     return {
       regime: "TREND_DOWN",
       direction: "BEARISH",
