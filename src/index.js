@@ -1,3 +1,5 @@
+import { handleHeadwayIngest } from "./headway.js";
+
 const SYMBOLS = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD"];
 const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
@@ -2062,6 +2064,9 @@ async function handleCommand(env, update) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/broker/headway/ingest") {
+      return handleHeadwayIngest(request, env);
+    }
     if (request.method === "GET" && url.pathname === "/") {
       return new Response(`TMS FX SENTINEL ${STRATEGY_VERSION} is online.`);
     }
