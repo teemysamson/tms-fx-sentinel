@@ -1704,8 +1704,15 @@ async function handleCommand(env, update) {
         try {
           const job = JSON.parse(raw);
           if (String(job.chatId) !== String(chatId)) continue;
-          const done = (job.symbolsCompleted || []).length;
-          jobs.push(`Job ${job.jobId}: ${job.status || "unknown"} — ${done}/${SYMBOLS.length} instruments`);
+          const reportPage = await env.ALERTS.list({ prefix: `backtest-report:${job.jobId}:`, limit: 20 });
+          const completedSymbols = new Set((reportPage.keys || [])
+            .map(key => key.name.split(":").pop())
+            .filter(symbol => SYMBOLS.includes(symbol)));
+          const done = completedSymbols.size;
+          const displayStatus = job.finalSent || job.status === "completed"
+            ? "completed"
+            : done === SYMBOLS.length ? "finalizing" : job.status || "unknown";
+          jobs.push(`Job ${job.jobId}: ${displayStatus} — ${done}/${SYMBOLS.length} instruments`);
         } catch {}
       }
       return reply(env, chatId, jobs.length ? ["📊 BACKTEST JOB STATUS", ...jobs].join("\n") : "No recent backtest jobs found.");
