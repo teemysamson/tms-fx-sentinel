@@ -1299,7 +1299,7 @@ async function analyzeMarketReport(symbol) {
         "Signal is based on completed candles. Check spread and execution before any trade.",
         "Experimental research only. No orders are placed."
       ].join("\n"),
-      chart: { symbol, candles: m15.slice(-60), setup }
+      chart: { symbol, candles: m15, setup }
     };
   } catch (error) {
     console.error("Analysis error:", errorText(error));
