@@ -1877,6 +1877,176 @@ async function backtestAll(env) {
   ].join("\n");
 }
 
+
+// --------------------------------------------------
+// HEADWAY MT5 READ-ONLY TRADE INGESTION
+// --------------------------------------------------
+
+const HEADWAY_INGEST_MAX_BYTES = 256 * 1024;
+const HEADWAY_INGEST_MAX_TRADES = 100;
+
+function constantTimeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  let mismatch = a.length ^ b.length;
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i++) {
+    mismatch |= (a.charCodeAt(i % Math.max(1, a.length)) || 0) ^
+      (b.charCodeAt(i % Math.max(1, b.length)) || 0);
+  }
+  return mismatch === 0;
+}
+
+function normalizeHeadwaySymbol(value) {
+  const normalized = String(value || "").toUpperCase().replace(/[^A-Z]/g, "");
+  return SYMBOLS.includes(normalized) ? normalized : null;
+}
+
+function normalizeHeadwayTrade(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Each trade must be an object.");
+  }
+  if (String(raw.status || "").toLowerCase() !== "closed") {
+    throw new Error("Only closed trades can be ingested.");
+  }
+
+  const positionId = String(raw.positionId || "").trim();
+  const dealTicket = String(raw.dealTicket || raw.ticket || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(positionId) ||
+      !/^[A-Za-z0-9_-]{1,40}$/.test(dealTicket)) {
+    throw new Error("A valid positionId and dealTicket are required.");
+  }
+
+  const symbol = normalizeHeadwaySymbol(raw.symbol);
+  if (!symbol) throw new Error("Unsupported or invalid symbol.");
+
+  const side = String(raw.side || raw.type || "").toUpperCase().replace(/^DEAL_TYPE_/, "");
+  if (side !== "BUY" && side !== "SELL") throw new Error("Trade side must be BUY or SELL.");
+
+  const volume = Number(raw.volume);
+  const openPrice = Number(raw.openPrice);
+  const closePrice = Number(raw.closePrice);
+  const profit = Number(raw.profit);
+  const swap = raw.swap == null ? 0 : Number(raw.swap);
+  const commission = raw.commission == null ? 0 : Number(raw.commission);
+  const openTime = asTimestamp(raw.openTime);
+  const closeTime = asTimestamp(raw.closeTime);
+
+  if (![volume, openPrice, closePrice, profit, swap, commission].every(Number.isFinite) ||
+      volume <= 0 || openPrice <= 0 || closePrice <= 0) {
+    throw new Error("Trade contains invalid numeric values.");
+  }
+  if (!openTime || !closeTime || closeTime <= openTime ||
+      closeTime > Date.now() + 5 * 60 * 1000) {
+    throw new Error("Trade opening or closing time is invalid.");
+  }
+
+  return {
+    schemaVersion: 1,
+    broker: "Headway",
+    platform: "MT5",
+    source: "headway_mt5_bridge",
+    verification: "terminal_reported",
+    status: "CLOSED",
+    positionId,
+    dealTicket,
+    symbol,
+    side,
+    volume,
+    openTime: new Date(openTime).toISOString(),
+    closeTime: new Date(closeTime).toISOString(),
+    openPrice,
+    closePrice,
+    profit,
+    swap,
+    commission,
+    netProfit: profit + swap + commission,
+    receivedAt: new Date().toISOString()
+  };
+}
+
+async function handleHeadwayTradeIngest(request, env) {
+  if (!env.HEADWAY_INGEST_SECRET) {
+    return jsonResponse({ ok: false, error: "Headway ingestion is not configured." }, 503);
+  }
+  const authorization = request.headers.get("Authorization") || "";
+  const supplied = authorization.startsWith("Bearer ")
+    ? authorization.slice(7).trim()
+    : "";
+  if (!constantTimeEqual(supplied, env.HEADWAY_INGEST_SECRET)) {
+    return jsonResponse({ ok: false, error: "Unauthorized." }, 401);
+  }
+  if (!hasKV(env)) {
+    return jsonResponse({ ok: false, error: "Storage is unavailable." }, 503);
+  }
+
+  const declaredLength = Number(request.headers.get("Content-Length") || 0);
+  if (declaredLength > HEADWAY_INGEST_MAX_BYTES) {
+    return jsonResponse({ ok: false, error: "Payload is too large." }, 413);
+  }
+
+  let rawText;
+  try { rawText = await request.text(); }
+  catch { return jsonResponse({ ok: false, error: "Unable to read request body." }, 400); }
+  if (new TextEncoder().encode(rawText).byteLength > HEADWAY_INGEST_MAX_BYTES) {
+    return jsonResponse({ ok: false, error: "Payload is too large." }, 413);
+  }
+
+  let payload;
+  try { payload = JSON.parse(rawText); }
+  catch { return jsonResponse({ ok: false, error: "Invalid JSON." }, 400); }
+
+  if (!payload || typeof payload !== "object" || !Array.isArray(payload.trades) ||
+      payload.trades.length < 1 || payload.trades.length > HEADWAY_INGEST_MAX_TRADES) {
+    return jsonResponse({
+      ok: false,
+      error: `Payload must contain between 1 and ${HEADWAY_INGEST_MAX_TRADES} trades.`
+    }, 400);
+  }
+
+  let trades;
+  try { trades = payload.trades.map(normalizeHeadwayTrade); }
+  catch (error) {
+    return jsonResponse({ ok: false, error: errorText(error) }, 400);
+  }
+
+  // Reject duplicate position IDs inside one batch before writing anything.
+  const ids = trades.map(trade => trade.positionId);
+  if (new Set(ids).size !== ids.length) {
+    return jsonResponse({ ok: false, error: "Duplicate positionId values in this batch." }, 400);
+  }
+
+  let accepted = 0;
+  let duplicates = 0;
+  for (const trade of trades) {
+    const key = `headway:trade:v1:${trade.positionId}`;
+    const existing = await getKV(env, key);
+    if (existing) {
+      duplicates++;
+      continue;
+    }
+    await putKV(env, key, JSON.stringify(trade));
+    accepted++;
+  }
+
+  await putKV(env, "headway:sync:last", JSON.stringify({
+    broker: "Headway",
+    platform: "MT5",
+    receivedAt: new Date().toISOString(),
+    accepted,
+    duplicates,
+    verification: "terminal_reported"
+  }));
+
+  return jsonResponse({
+    ok: true,
+    accepted,
+    duplicates,
+    totalReceived: trades.length,
+    verification: "terminal_reported",
+    note: "Records were received from the authenticated MT5 connector. They have not been independently verified against a Headway broker API."
+  });
+}
+
 // --------------------------------------------------
 // TELEGRAM COMMAND HANDLER
 // --------------------------------------------------
@@ -2090,6 +2260,9 @@ export default {
       } catch (error) {
         return new Response(errorText(error), { status: 502 });
       }
+    }
+    if (request.method === "POST" && url.pathname === "/integrations/headway/mt5/trades") {
+      return handleHeadwayTradeIngest(request, env);
     }
     if (request.method === "POST" && url.pathname === "/webhook") {
       if (!env.TELEGRAM_WEBHOOK_SECRET) {
