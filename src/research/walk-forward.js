@@ -54,18 +54,21 @@ function summarize(results) {
   };
 }
 
-function expandGrid(grid) {
+export function buildParameterGrid(grid) {
   const keys = Object.keys(grid).sort();
   if (!keys.length) throw new TypeError("A non-empty parameter grid is required.");
-  let combinations = [{}];
+  const baseline = {};
   for (const key of keys) {
     const values = grid[key];
-    if (!Array.isArray(values) || !values.length ||
-        values.some(value => !Number.isFinite(value)) ||
-        new Set(values).size !== values.length) {
-      throw new TypeError(`Parameter grid ${key} must contain unique finite numbers.`);
+    if (!Array.isArray(values) || !values.length || values.some(value => !Number.isFinite(value)) || new Set(values).size !== values.length) {
+      throw new TypeError("Parameter grid " + key + " must contain unique finite numbers.");
     }
-    combinations = combinations.flatMap(item => values.map(value => ({ ...item, [key]: value })));
+    baseline[key] = [...values].sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)];
+  }
+  const combinations = [baseline];
+  // One-factor-at-a-time isolates parameter effects and limits data snooping.
+  for (const key of keys) for (const value of grid[key]) {
+    if (value !== baseline[key]) combinations.push({ ...baseline, [key]: value });
   }
   return combinations;
 }
@@ -214,7 +217,7 @@ export function runWalkForwardEvaluation({
     throw new TypeError("minimumValidationTrades must be a positive integer.");
   }
   const folds = buildWalkForwardFolds(dataset, foldOptions);
-  const parameterSets = expandGrid(parameterGrid);
+  const parameterSets = buildParameterGrid(parameterGrid);
   const reports = [];
 
   for (const strategy of strategies) {
