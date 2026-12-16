@@ -13,9 +13,10 @@ import {
   selectHybridCandidate
 } from "./strategy-lab.js";
 import { RESEARCH_TIMEFRAME_MS } from "./data-quality.js";
+import { evaluateFrozenSMC, FROZEN_SMC_VERSION } from "./smc-benchmark.js";
 
 const M15 = RESEARCH_TIMEFRAME_MS["15m"];
-const SUPPORTED = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "HYBRID"];
+const SUPPORTED = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "HYBRID"];
 
 function validateCosts(costs = {}) {
   const result = {
@@ -31,6 +32,7 @@ function validateCosts(costs = {}) {
 }
 
 function evaluateCandidate(strategy, input, regime) {
+  if (strategy === "SMC_FROZEN_BENCHMARK") return evaluateFrozenSMC(input);
   if (strategy === "TREND_CONTINUATION") return evaluateTrendContinuation(input, regime);
   if (strategy === "BREAKOUT_RETEST") return evaluateBreakoutRetest(input);
   if (strategy === "MEAN_REVERSION") return evaluateMeanReversion(input, regime);
@@ -306,7 +308,7 @@ export function runResearchBacktest({
 }
 
 export function compareResearchStrategies(options) {
-  const strategies = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "HYBRID"];
+  const strategies = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "HYBRID"];
   const results = strategies.map(strategy => runResearchBacktest({ ...options, strategy }));
   return {
     symbol: options.dataset.symbol,
