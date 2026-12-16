@@ -24,3 +24,8 @@ crons = ["*/5 * * * *"]
 
 [observability]
 enabled = true
+
+# Isolated KV storage for Cloudflare preview builds; never shares production data.
+[[previews.kv_namespaces]]
+binding = "ALERTS"
+id = "bee32e0a507443a1bf4db8c0cdb62ab6"
