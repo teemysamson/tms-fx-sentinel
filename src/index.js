@@ -596,6 +596,49 @@ function newsMessage(item) {
     item.url || ""
   ].filter(Boolean).join("\n");
 }
+const PUBLIC_CHANNEL_ID = "@tmsfxsentinelCH";
+const PUBLIC_BOT_URL = "https://t.me/TMS_FX_Sentinel_Bot";
+const CHANNEL_NEWS_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+async function channelNewsKey(item) {
+  const identity = String(newsKey(item) || "").trim();
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+  const hash = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
+  return "public-channel:news:" + hash;
+}
+
+function publicChannelNewsMessage(item) {
+  const title = String(item?.title || "").trim();
+  const url = String(item?.url || "").trim();
+  if (!title || !/^https?:\/\//i.test(url)) return null;
+  const description = String(item?.description || "").trim().slice(0, 900);
+  const publisher = String(item?.publisher || "Unknown").trim().slice(0, 120);
+  return [
+    "📰 TMS FX SENTINEL | MARKET NEWS", "",
+    title, "", description, "",
+    "Source: " + publisher,
+    "Published: " + formatTime(item?.publishedDate),
+    url, "",
+    "For authorised trading tools and private signals:",
+    PUBLIC_BOT_URL
+  ].filter(Boolean).join("\n").slice(0, 3900);
+}
+
+async function publishPublicChannelNews(env, news) {
+  if (!env.TELEGRAM_BOT_TOKEN || !hasKV(env) || !Array.isArray(news)) return;
+  for (const item of news.slice(0, 10)) {
+    try {
+      const message = publicChannelNewsMessage(item);
+      if (!message) continue;
+      const key = await channelNewsKey(item);
+      if (await getKV(env, key)) continue;
+      await sendMessage(env.TELEGRAM_BOT_TOKEN, PUBLIC_CHANNEL_ID, message);
+      await putKV(env, key, "sent", { expirationTtl: CHANNEL_NEWS_TTL_SECONDS });
+    } catch (error) {
+      console.error("Public channel news publish failed:", errorText(error));
+    }
+  }
+}
 
 async function getCalendar() {
   const data = await fetchJSON(`${API}/calendar/upcoming?importance=high&limit=20`);
@@ -758,26 +801,29 @@ async function runScheduled(env) {
   try {
     try { await captureCandleHistory(env); }
     catch (error) { console.error("Candle archive cycle failed:", errorText(error)); }
-    const subscribers = await listSubscribers(env);
+
+    // Public channel is news-only and runs independently of subscriber settings.
+    let news = [], events = [];
+    try { [news, events] = await Promise.all([getNews(), getCalendar()]); }
+    catch (error) { console.error("Scheduled data fetch failed:", errorText(error)); }
+    try { await publishPublicChannelNews(env, news); }
+    catch (error) { console.error("Public channel publisher failed:", errorText(error)); }
+
+    let subscribers = [];
+    try { subscribers = await listSubscribers(env); }
+    catch (error) { console.error("Subscriber listing failed:", errorText(error)); return; }
     if (!subscribers.length) return;
     try { await runTechnicalSignalAlerts(env, subscribers); }
     catch (error) { console.error("Technical alert cycle failed:", errorText(error)); }
+
     const newsSubscribers = subscribers.filter(x => x.user?.notifications === true);
     if (!newsSubscribers.length) return;
-    let news, events;
-    try {
-      [news, events] = await Promise.all([getNews(), getCalendar()]);
-    } catch (error) {
-      console.error("Scheduled data fetch failed:", errorText(error));
-      return;
-    }
     const now = Date.now();
     for (const { chatId, user } of newsSubscribers) {
       user.newsSeen ||= [];
       user.eventSeen ||= [];
       user.alertedEvents ||= [];
       user.releasedEvents ||= [];
-
       for (const item of news) {
         const key = newsKey(item);
         if (!user.newsSeen.includes(key)) {
@@ -789,13 +835,10 @@ async function runScheduled(env) {
         const timestamp = eventTime(event);
         if (!timestamp) continue;
         const released = event.actual != null;
-        if (!released && timestamp >= now &&
-            timestamp - now <= 30 * 60 * 1000 &&
-            !user.alertedEvents.includes(key)) {
+        if (!released && timestamp >= now && timestamp - now <= 30 * 60 * 1000 && !user.alertedEvents.includes(key)) {
           if (await notifyUser(env, chatId, calendarMessage(event))) user.alertedEvents.push(key);
         }
-        if (released && !user.eventSeen.includes(key) &&
-            !user.releasedEvents.includes(key)) {
+        if (released && !user.eventSeen.includes(key) && !user.releasedEvents.includes(key)) {
           if (await notifyUser(env, chatId, calendarMessage(event))) {
             user.eventSeen.push(key);
             user.releasedEvents.push(key);
@@ -807,9 +850,7 @@ async function runScheduled(env) {
       user.alertedEvents = uniqueList(user.alertedEvents);
       user.releasedEvents = uniqueList(user.releasedEvents);
       try { await saveUser(env, chatId, user); }
-      catch (error) {
-        console.error("Subscriber KV save failed:", chatId, errorText(error));
-      }
+      catch (error) { console.error("Subscriber KV save failed:", chatId, errorText(error)); }
     }
   } finally {
     await releaseLock(env, "scheduled-notifications");
