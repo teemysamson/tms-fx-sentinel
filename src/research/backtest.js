@@ -144,7 +144,7 @@ function simulateTrade({ candidate, side, entryBar, futureBars, costs, targetR }
   };
 }
 
-function summarizeRegimeBreakdown(trades) {
+export function summarizeRegimeBreakdown(trades) {
   const groups = new Map();
   for (const trade of trades) {
     const regime = trade.regime || "UNKNOWN";
