@@ -40,7 +40,7 @@ function evaluateCandidate(strategy, input, regime, parameters = {}) {
     const candidates = [
       evaluateTrendContinuation(input, regime),
       evaluateBreakoutRetest(input),
-      evaluateMeanReversion(input, regime)
+      evaluateMeanReversion(input, regime, parameters)
     ];
     const selection = selectHybridCandidate(regime, candidates);
     return selection.status === "SELECTED_FOR_RESEARCH"
