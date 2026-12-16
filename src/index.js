@@ -25,6 +25,12 @@ const CONFIG = {
   minimumH1: 40,
   minimumM15: 45
 };
+ 
+// Backtests use our own rolling archive, not only the provider's short feed window.
+// M15 is capped to ~31 days to keep each queued Worker job bounded.
+const BACKTEST_HISTORY_LIMITS = { "4h": 300, "1h": 1000, "15m": 3000 };
+const HISTORY_ARCHIVE_PREFIX = "history:v1:";
+
 
 // --------------------------------------------------
 // GENERAL HELPERS
@@ -459,6 +465,8 @@ async function runScheduled(env) {
     return;
   }
   try {
+    try { await captureCandleHistory(env); }
+    catch (error) { console.error("Candle archive cycle failed:", errorText(error)); }
     const subscribers = await listSubscribers(env);
     if (!subscribers.length) return;
     try { await runTechnicalSignalAlerts(env, subscribers); }
@@ -553,6 +561,145 @@ async function getCandles(symbol, interval, limit = CONFIG.maxCandles) {
   if (!unique.length) throw new Error(`${symbol} ${interval}: no valid completed candles.`);
   return unique;
 }
+
+function utcDay(timestamp) {
+  return new Date(timestamp).toISOString().slice(0, 10);
+}
+
+function mergeCandleArrays(existing, incoming) {
+  const byTime = new Map();
+  for (const bar of existing || []) {
+    const t = candleTime(bar);
+    if (t && validOHLC(bar)) byTime.set(t, bar);
+  }
+  let changed = false;
+  for (const bar of incoming || []) {
+    const t = candleTime(bar);
+    if (!t || !validOHLC(bar)) continue;
+    const previous = byTime.get(t);
+    if (!previous || previous.open !== bar.open || previous.high !== bar.high ||
+        previous.low !== bar.low || previous.close !== bar.close) {
+      byTime.set(t, bar);
+      changed = true;
+    }
+  }
+  return {
+    bars: [...byTime.values()].sort((a, b) => candleTime(a) - candleTime(b)),
+    changed
+  };
+}
+
+// Capture completed candles into daily KV partitions. One key per timeframe/day
+// stores all eight symbols, keeping KV writes bounded and avoiding concurrent
+// per-symbol writes to the same key.
+async function captureCandleHistory(env) {
+  if (!hasKV(env)) return { captured: 0, failures: 0 };
+  const requests = SYMBOLS.flatMap(symbol =>
+    ["4h", "1h", "15m"].map(interval => ({ symbol, interval }))
+  );
+  const fetched = await Promise.allSettled(
+    requests.map(async item => ({
+      ...item,
+      bars: await getCandles(item.symbol, item.interval)
+    }))
+  );
+  const daily = new Map();
+  let failures = 0;
+  for (const result of fetched) {
+    if (result.status !== "fulfilled") {
+      failures++;
+      console.error("Candle archive fetch failed:", errorText(result.reason));
+      continue;
+    }
+    const { symbol, interval, bars } = result.value;
+    for (const bar of bars) {
+      const day = utcDay(candleTime(bar));
+      const key = `${HISTORY_ARCHIVE_PREFIX}${interval}:${day}`;
+      if (!daily.has(key)) daily.set(key, { interval, day, symbols: {} });
+      const group = daily.get(key);
+      (group.symbols[symbol] ||= []).push(bar);
+    }
+  }
+
+  let captured = 0;
+  for (const [key, group] of daily) {
+    let stored = {};
+    const raw = await getKV(env, key);
+    if (raw) {
+      try { stored = JSON.parse(raw) || {}; }
+      catch { console.error("Invalid candle archive record:", key); }
+    }
+    let changed = false;
+    for (const [symbol, bars] of Object.entries(group.symbols)) {
+      const merged = mergeCandleArrays(stored[symbol], bars);
+      if (merged.changed) {
+        stored[symbol] = merged.bars;
+        changed = true;
+        captured += bars.length;
+      }
+    }
+    if (changed) await putKV(env, key, JSON.stringify(stored));
+  }
+  console.log("Candle archive cycle:", JSON.stringify({ captured, failures, partitions: daily.size }));
+  return { captured, failures };
+}
+
+async function readArchivedCandles(env, symbol, interval, limit) {
+  if (!hasKV(env)) return [];
+  const prefix = `${HISTORY_ARCHIVE_PREFIX}${interval}:`;
+  const cutoffDay = utcDay(Date.now() - 50 * 86400000);
+  const keys = [];
+  let cursor;
+  do {
+    const page = await env.ALERTS.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+    for (const item of page.keys || []) {
+      const day = item.name.slice(prefix.length);
+      if (day >= cutoffDay) keys.push(item.name);
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+    if (!page.list_complete && !cursor) {
+      throw new Error("KV candle archive listing returned an incomplete page without a cursor.");
+    }
+  } while (cursor);
+
+  keys.sort();
+  const records = await Promise.all(keys.map(key => getKV(env, key)));
+  const bars = [];
+  for (const raw of records) {
+    if (!raw) continue;
+    try {
+      const data = JSON.parse(raw);
+      if (Array.isArray(data?.[symbol])) bars.push(...data[symbol]);
+    } catch {
+      console.error("Invalid candle archive JSON for", symbol, interval);
+    }
+  }
+  return mergeCandleArrays([], bars).bars.slice(-limit);
+}
+
+async function historyArchiveStatus(env) {
+  if (!hasKV(env)) return "Candle archive unavailable: KV binding is missing.";
+  const lines = ["🗄️ TMS FX SENTINEL — CANDLE ARCHIVE"];
+  for (const interval of ["4h", "1h", "15m"]) {
+    const prefix = `${HISTORY_ARCHIVE_PREFIX}${interval}:`;
+    const keys = [];
+    let cursor;
+    do {
+      const page = await env.ALERTS.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+      for (const item of page.keys || []) keys.push(item.name);
+      cursor = page.list_complete ? undefined : page.cursor;
+      if (!page.list_complete && !cursor) throw new Error("Incomplete archive listing.");
+    } while (cursor);
+    keys.sort();
+    lines.push(`${interval}: ${keys.length} daily partitions`);
+    lines.push(keys.length
+      ? `Coverage: ${keys[0].slice(prefix.length)} to ${keys.at(-1).slice(prefix.length)}`
+      : "Coverage: waiting for first capture");
+  }
+  lines.push("", "The archive grows from completed candles captured by the five-minute Worker schedule.");
+  return lines.join("\n");
+}
+
 
 // --------------------------------------------------
 // TECHNICAL INDICATORS
@@ -991,7 +1138,19 @@ function closedHistoryAt(bars, timeframe, signalCloseTime) {
   return bars.filter(bar => candleTime(bar) + duration <= signalCloseTime);
 }
 
-async function getBacktestCandles(symbol) { return getAnalysisCandles(symbol); }
+async function getBacktestCandles(env, symbol) {
+  const live = await getAnalysisCandles(symbol);
+  const [archivedH4, archivedH1, archivedM15] = await Promise.all([
+    readArchivedCandles(env, symbol, "4h", BACKTEST_HISTORY_LIMITS["4h"]),
+    readArchivedCandles(env, symbol, "1h", BACKTEST_HISTORY_LIMITS["1h"]),
+    readArchivedCandles(env, symbol, "15m", BACKTEST_HISTORY_LIMITS["15m"])
+  ]);
+  return {
+    h4: mergeCandleArrays(archivedH4, live.h4).bars.slice(-BACKTEST_HISTORY_LIMITS["4h"]),
+    h1: mergeCandleArrays(archivedH1, live.h1).bars.slice(-BACKTEST_HISTORY_LIMITS["1h"]),
+    m15: mergeCandleArrays(archivedM15, live.m15).bars.slice(-BACKTEST_HISTORY_LIMITS["15m"])
+  };
+}
 
 function newDiagnostics(h4, h1, m15) {
   return {
@@ -1074,8 +1233,8 @@ function recordDiagnostics(d, setup, signalCloseTime) {
   }
 }
 
-async function backtestSymbol(symbol) {
-  const { h4, h1, m15 } = await getBacktestCandles(symbol);
+async function backtestSymbol(env, symbol) {
+  const { h4, h1, m15 } = await getBacktestCandles(env, symbol);
   const diagnostics = newDiagnostics(h4, h1, m15);
   if (h4.length < CONFIG.minimumH4 || h1.length < CONFIG.minimumH1 ||
       m15.length < CONFIG.minimumM15) {
@@ -1375,7 +1534,7 @@ async function processBacktestQueue(batch, env) {
       let report = await getKV(env, reportKey);
       if (!report) {
         try {
-          report = backtestReport(await backtestSymbol(body.symbol));
+          report = backtestReport(await backtestSymbol(env, body.symbol));
         } catch (error) {
           report = `⚠️ ${body.symbol}: ${errorText(error)}`;
         }
@@ -1418,10 +1577,10 @@ async function processBacktestQueue(batch, env) {
   }
 }
 
-async function backtestAll() {
+async function backtestAll(env) {
   const reports = [];
   for (const symbol of SYMBOLS) {
-    try { reports.push(backtestReport(await backtestSymbol(symbol))); }
+    try { reports.push(backtestReport(await backtestSymbol(env, symbol))); }
     catch (error) { reports.push(`⚠️ ${symbol}: ${errorText(error)}`); }
   }
   return [
@@ -1462,7 +1621,7 @@ async function handleCommand(env, update) {
         "/signals — Strategy status", "/autonotify — News/calendar alerts",
         "/signalnotify — Automatic BUY/SELL alerts", "/stopsignals — Stop technical alerts",
         "/stopnotify — Stop news/calendar alerts", "/notifystatus — Alert status",
-        "/status — Bot status", "/help — Commands"
+        "/history — Archived candle coverage", "/status — Bot status", "/help — Commands"
       ].join("\n"));
     }
     if (command === "/help") {
@@ -1471,7 +1630,7 @@ async function handleCommand(env, update) {
         "/market", "/gold", "/forex", "/news", "/calendar",
         "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
         "/backtest all", "/signals", "/autonotify", "/signalnotify",
-        "/stopsignals", "/stopnotify", "/notifystatus", "/status"
+        "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status"
       ].join("\n"));
     }
     if (command === "/market") return replyLong(env, chatId, await marketMessage(SYMBOLS));
@@ -1489,6 +1648,7 @@ async function handleCommand(env, update) {
         ? events.slice(0, 10).map(calendarMessage).join("\n\n──────────\n\n")
         : "No high-impact events available.");
     }
+    if (command === "/history") return replyLong(env, chatId, await historyArchiveStatus(env));
     if (command === "/analyze") return reply(env, chatId, await analyzeMarket(argument || "XAUUSD"));
     if (command === "/scan") return replyLong(env, chatId, await scanAllMarkets());
     if (command === "/backtest") {
@@ -1500,7 +1660,7 @@ async function handleCommand(env, update) {
         return reply(env, chatId, "Unsupported symbol. Use /backtest XAUUSD or /backtest EURUSD.");
       }
       await reply(env, chatId, `⏳ Running ${STRATEGY_VERSION} backtest for ${symbol}...`);
-      return replyLong(env, chatId, backtestReport(await backtestSymbol(symbol)));
+      return replyLong(env, chatId, backtestReport(await backtestSymbol(env, symbol)));
     }
     if (command === "/autonotify") {
       return reply(env, chatId, await activateNotifications(env, chatId));
