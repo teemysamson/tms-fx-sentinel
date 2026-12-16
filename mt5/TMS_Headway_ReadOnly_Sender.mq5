@@ -144,7 +144,7 @@ bool SendClosedDeal(const ulong ticket)
 
    long entry = HistoryDealGetInteger(ticket, DEAL_ENTRY);
    if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY)
-      return false; // Ignore opens and reversals; no order execution is performed.
+      return true; // Ignore opening/reversal deals; continue scanning later tickets.
 
    string rawSymbol = HistoryDealGetString(ticket, DEAL_SYMBOL);
    string symbol = "";
@@ -244,12 +244,23 @@ void ScanAndSend()
       return;
    }
 
+   // Snapshot ticket IDs first. GetPositionOpenDetails() calls
+   // HistorySelectByPosition(), which replaces MT5's current history selection.
    int total = HistoryDealsTotal();
+   ulong tickets[];
+   ArrayResize(tickets, 0);
    for(int i=0; i<total; i++)
    {
       ulong ticket = HistoryDealGetTicket(i);
       if(ticket == 0 || (long)ticket <= g_lastSentTicket) continue;
+      int n = ArraySize(tickets);
+      ArrayResize(tickets, n + 1);
+      tickets[n] = ticket;
+   }
 
+   for(int i=0; i<ArraySize(tickets); i++)
+   {
+      ulong ticket = tickets[i];
       if(SendClosedDeal(ticket))
       {
          g_lastSentTicket = (long)ticket;
