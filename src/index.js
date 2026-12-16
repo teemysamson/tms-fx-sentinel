@@ -3,7 +3,7 @@ const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_11";
+const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_12";
 const TIMEFRAME_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000 };
 
 const CONFIG = {
@@ -1661,8 +1661,9 @@ function backtestReport(result) {
     `Maximum drawdown: ${result.maxDrawdown.toFixed(2)}R`, "",
     "Sequence: H4 trend → H1 structure → H1 sweep → M15 displacement → FVG confirmation → later retest.",
     "Entry assumption: Retest candle close.",
-    "Exit: First SL or TP touch on subsequent candles.",
-    "Same-candle SL/TP: Stop loss first.",
+    "Exit model: Close 50% at TP1 (1.5R); hold remaining 50% for TP2 (3R) or original SL.",
+    "If TP1 is hit and remaining size later hits original SL, net result is +0.25R before costs.",
+    "Same-candle SL/TP: Stop loss first when OHLC cannot establish intrabar order.",
     "Spread/slippage: Not included; historical cost data unavailable.",
     "History depth: Limited to the provider's available rolling candle window.",
     "This is not a multi-year or statistically conclusive backtest.",
