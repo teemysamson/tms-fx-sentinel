@@ -185,6 +185,20 @@ test("backtest enters at next M15 open and subtracts explicit execution costs", 
   assert.ok(trade.netR < trade.grossR);
 });
 
+test("backtest does not use candles beyond the evaluation window to close a trade", async () => {
+  const dataset = await breakoutDataset(false);
+  const result = runResearchBacktest({
+    dataset,
+    strategy: "BREAKOUT_RETEST",
+    evaluationStartMs: start + 90 * M15,
+    // Entry candle closes here; the following target candle is outside the window.
+    evaluationEndMs: start + 103 * M15
+  });
+  const trade = result.trades.find(item => item.status.startsWith("UNRESOLVED"));
+  assert.ok(trade, JSON.stringify(result.trades));
+  assert.equal(trade.status, "UNRESOLVED_END");
+});
+
 test("backtest resolves same-candle stop and target ambiguity stop-first", async () => {
   const dataset = await breakoutDataset(true);
   const result = runResearchBacktest({
