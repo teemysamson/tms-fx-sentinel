@@ -47,7 +47,7 @@ export async function createDatasetManifest(input) {
   const diagnostics = {};
   for (const timeframe of TIMEFRAMES) {
     const result = validateCandleSeries(
-      input.candles[timeframe] || [],
+      input.candles[SERIES_KEYS[timeframe]] || [],
       timeframe,
       asOfMs
     );
@@ -141,12 +141,12 @@ export function splitDatasetChronologically(dataset, ratios = { train: 0.6, vali
       return close > window.startMs && close <= window.endMs;
     });
     const historyEnd = window.endMs;
-    const history = Object.fromEntries(TIMEFRAMES.map(tf => [
-      tf,
-      dataset.candles[tf].filter(bar =>
+    const history = Object.fromEntries(TIMEFRAMES.map(tf => {
+      const seriesKey = SERIES_KEYS[tf];
+      return [seriesKey, dataset.candles[seriesKey].filter(bar =>
         bar.time + RESEARCH_TIMEFRAME_MS[tf] <= historyEnd
-      )
-    ]));
+      )];
+    }));
     return [key, {
       startMs: window.startMs,
       endMs: window.endMs,
