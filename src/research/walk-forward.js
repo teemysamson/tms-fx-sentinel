@@ -123,9 +123,10 @@ export function buildWalkForwardFolds(dataset, options = {}) {
   }
 
   const bars = dataset.candles.m15;
-  const startMs = bars[0].time + M15;
-  const endMs = bars.at(-1).time + M15;
+  const startMs = Math.max(bars[0].time + M15, dataset.coverage?.overlapStartMs ?? bars[0].time + M15);
+  const endMs = Math.min(bars.at(-1).time + M15, dataset.coverage?.overlapEndMs ?? bars.at(-1).time + M15);
   const span = endMs - startMs;
+  if (!Number.isFinite(span) || span <= 0) throw new RangeError("Dataset has no common M15 evaluation overlap.");
   const folds = [];
 
   for (let index = 0; index < foldCount; index++) {
