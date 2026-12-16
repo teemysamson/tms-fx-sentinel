@@ -1,0 +1,32 @@
+name: Research validation
+
+on:
+  pull_request:
+    paths:
+      - "src/research/**"
+      - "tests/research-*.test.js"
+      - ".github/workflows/research-tests.yml"
+  push:
+    branches:
+      - main
+      - "research/**"
+    paths:
+      - "src/research/**"
+      - "tests/research-*.test.js"
+      - ".github/workflows/research-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  research-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run isolated research tests
+        run: node --experimental-default-type=module --test tests/research-*.test.js
