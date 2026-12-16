@@ -68,7 +68,8 @@ test("flags malformed OHLC data", () => {
     candle(base, { high: 99 })
   ], "1h", base + 2 * HOUR);
 
-  assert.equal(result.status, "WARN");
+  assert.equal(result.status, "REJECT");
+  assert.equal(result.usable, false);
   assert.equal(result.diagnostics.invalidOHLC, 1);
   assert.equal(result.candles.length, 0);
 });
