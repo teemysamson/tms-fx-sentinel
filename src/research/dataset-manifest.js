@@ -5,6 +5,7 @@
 import { validateCandleSeries, RESEARCH_TIMEFRAME_MS } from "./data-quality.js";
 
 const TIMEFRAMES = ["4h", "1h", "15m"];
+const SERIES_KEYS = { "4h": "h4", "1h": "h1", "15m": "m15" };
 
 async function sha256(value) {
   if (!globalThis.crypto?.subtle) {
@@ -50,14 +51,15 @@ export async function createDatasetManifest(input) {
       timeframe,
       asOfMs
     );
-    series[timeframe] = result.candles;
-    diagnostics[timeframe] = result.diagnostics;
+    const key = SERIES_KEYS[timeframe];
+    series[key] = result.candles;
+    diagnostics[key] = result.diagnostics;
   }
 
-  const invalidTimeframes = TIMEFRAMES.filter(tf => !series[tf].length);
-  const starts = TIMEFRAMES.map(tf => series[tf][0]?.time ?? Infinity);
+  const invalidTimeframes = TIMEFRAMES.filter(tf => !series[SERIES_KEYS[tf]].length);
+  const starts = TIMEFRAMES.map(tf => series[SERIES_KEYS[tf]][0]?.time ?? Infinity);
   const ends = TIMEFRAMES.map(tf => {
-    const last = series[tf].at(-1);
+    const last = series[SERIES_KEYS[tf]].at(-1);
     return last ? last.time + RESEARCH_TIMEFRAME_MS[tf] : -Infinity;
   });
   const overlapStartMs = Math.max(...starts);
@@ -79,7 +81,7 @@ export async function createDatasetManifest(input) {
   const fingerprint = await sha256(canonical);
   const status = invalidTimeframes.length || !hasOverlap
     ? "REJECT"
-    : TIMEFRAMES.some(tf => diagnostics[tf].issues.length) ? "WARN" : "PASS";
+    : TIMEFRAMES.some(tf => diagnostics[SERIES_KEYS[tf]].issues.length) ? "WARN" : "PASS";
 
   return {
     schemaVersion: "TMS_RESEARCH_DATASET_V1",
