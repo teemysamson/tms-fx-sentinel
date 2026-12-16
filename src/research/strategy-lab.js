@@ -118,18 +118,22 @@ export function classifyMarketRegime(input) {
   const h1ER = efficiencyRatio(h1, 20);
   const volRatio = volatilityRatio(m15);
 
-  const m15Prior = m15.slice(-21, -1);
+  const breakoutIndex = m15.length - 2;
+  const breakoutBar = m15[breakoutIndex];
   const latestM15 = m15.at(-1);
-  const priorHigh = Math.max(...m15Prior.map(bar => bar.high));
-  const priorLow = Math.min(...m15Prior.map(bar => bar.low));
-  const bullishBreakout = latestM15.close > priorHigh;
-  const bearishBreakout = latestM15.close < priorLow;
+  const breakoutReference = m15.slice(breakoutIndex - 20, breakoutIndex);
+  const priorHigh = Math.max(...breakoutReference.map(bar => bar.high));
+  const priorLow = Math.min(...breakoutReference.map(bar => bar.low));
+  const bullishBreakout = breakoutBar.close > priorHigh &&
+    latestM15.low <= priorHigh && latestM15.close > priorHigh && latestM15.close > latestM15.open;
+  const bearishBreakout = breakoutBar.close < priorLow &&
+    latestM15.high >= priorLow && latestM15.close < priorLow && latestM15.close < latestM15.open;
 
   if (bullishBreakout || bearishBreakout) {
     return {
       regime: "BREAKOUT_EXPANSION",
       direction: bullishBreakout ? "BULLISH" : "BEARISH",
-      reason: "Latest completed M15 close exceeded the prior 20-candle range.",
+      reason: "A completed M15 breakout was followed by a confirming retest.",
       metrics: { h1EfficiencyRatio: h1ER, volatilityRatio: volRatio }
     };
   }
