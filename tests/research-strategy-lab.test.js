@@ -73,7 +73,7 @@ test("breakout specialist requires a breakout followed by a retest", () => {
     time: base + 59 * 15 * 60 * 1000,
     open: 101.2,
     high: 102,
-    low: 100.8,
+    low: 100.1,
     close: 101.5
   };
   const input = inputFor(
