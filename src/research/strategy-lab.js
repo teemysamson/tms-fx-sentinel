@@ -61,10 +61,11 @@ function efficiencyRatio(bars, period = 20) {
 }
 
 function volatilityRatio(bars, period = 14, baseline = 50) {
-  if (bars.length < baseline + 1) return null;
+  // Compare the latest ATR window with a separate, non-overlapping baseline.
+  if (bars.length < baseline + period + 1) return null;
   const ranges = trueRanges(bars);
   const current = average(ranges.slice(-period));
-  const reference = median(ranges.slice(-(baseline + 1), -1));
+  const reference = median(ranges.slice(-(baseline + period), -period));
   return reference > 0 ? current / reference : null;
 }
 
@@ -99,7 +100,14 @@ function closedInputs(input) {
  * Interpretable regime classifier. Thresholds are research defaults, not tuned
  * or validated trading parameters. Freeze them before each out-of-sample run.
  */
-export function classifyMarketRegime(input) {
+export function classifyMarketRegime(input, parameters = {}) {
+  const volatilityThreshold = Number(parameters.volatilityThreshold ?? 2.2);
+  const rangeEfficiencyMax = Number(parameters.rangeEfficiencyMax ?? 0.22);
+  const trendEfficiencyMin = Number(parameters.trendEfficiencyMin ?? 0.30);
+  if (![volatilityThreshold, rangeEfficiencyMax, trendEfficiencyMin].every(Number.isFinite) ||
+      volatilityThreshold <= 0 || rangeEfficiencyMax < 0 || trendEfficiencyMin <= rangeEfficiencyMax || trendEfficiencyMin > 1) {
+    throw new TypeError("Invalid regime parameter set.");
+  }
   const { h4, h1, m15 } = closedInputs(input);
   if (h4.length < MINIMUMS.h4 || h1.length < MINIMUMS.h1 || m15.length < MINIMUMS.m15) {
     return {
@@ -117,6 +125,17 @@ export function classifyMarketRegime(input) {
   const h1Slow = ema(h1Closes, 50);
   const h1ER = efficiencyRatio(h1, 20);
   const volRatio = volatilityRatio(m15);
+
+  // Extreme volatility is a hard risk veto. A breakout-shaped candle pattern
+  // must not bypass this regime gate.
+  if (volRatio !== null && volRatio >= volatilityThreshold) {
+    return {
+      regime: "HIGH_VOLATILITY",
+      direction: "NEUTRAL",
+      reason: "Recent M15 true range is at least 2.2 times the prior non-overlapping baseline median.",
+      metrics: { h1EfficiencyRatio: h1ER, volatilityRatio: volRatio }
+    };
+  }
 
   const breakoutIndex = m15.length - 2;
   const breakoutBar = m15[breakoutIndex];
@@ -138,15 +157,6 @@ export function classifyMarketRegime(input) {
     };
   }
 
-  if (volRatio !== null && volRatio >= 2.2) {
-    return {
-      regime: "HIGH_VOLATILITY",
-      direction: "NEUTRAL",
-      reason: "Recent M15 true range is at least 2.2 times its baseline median.",
-      metrics: { h1EfficiencyRatio: h1ER, volatilityRatio: volRatio }
-    };
-  }
-
   const h4Up = h4Closes.at(-1) > h4Slow.at(-1) &&
     h4Fast.at(-1) > h4Slow.at(-1) &&
     h4Slow.at(-1) > h4Slow.at(-6);
@@ -160,7 +170,7 @@ export function classifyMarketRegime(input) {
     h1Fast.at(-1) < h1Slow.at(-1) &&
     h1Slow.at(-1) < h1Slow.at(-6);
 
-  if (h1ER !== null && h1ER <= 0.22) {
+  if (h1ER !== null && h1ER <= rangeEfficiencyMax) {
     return {
       regime: "RANGE",
       direction: "NEUTRAL",
@@ -169,7 +179,7 @@ export function classifyMarketRegime(input) {
     };
   }
 
-  if (h4Up && h1Up && h1ER !== null && h1ER >= 0.30) {
+  if (h4Up && h1Up && h1ER !== null && h1ER >= trendEfficiencyMin) {
     return {
       regime: "TREND_UP",
       direction: "BULLISH",
@@ -236,7 +246,11 @@ export function evaluateBreakoutRetest(input) {
   return { strategy: "BREAKOUT_RETEST", status: "REJECTED", reason: "No completed breakout followed by a confirming retest." };
 }
 
-export function evaluateMeanReversion(input, regime) {
+export function evaluateMeanReversion(input, regime, parameters = {}) {
+  const extensionThresholdAtr = Number(parameters.meanReversionExtensionAtr ?? 1.5);
+  if (!Number.isFinite(extensionThresholdAtr) || extensionThresholdAtr <= 0) {
+    throw new TypeError("meanReversionExtensionAtr must be positive.");
+  }
   const { m15 } = closedInputs(input);
   if (regime?.regime !== "RANGE" || m15.length < 30) {
     return { strategy: "MEAN_REVERSION", status: "REJECTED", reason: "Mean reversion is only eligible in a confirmed range." };
@@ -250,10 +264,10 @@ export function evaluateMeanReversion(input, regime) {
     return { strategy: "MEAN_REVERSION", status: "REJECTED", reason: "Range mean or volatility unavailable." };
   }
   const extension = (last.close - mean) / currentAtr;
-  if (extension <= -1.5 && last.close > last.open) {
+  if (extension <= -extensionThresholdAtr && last.close > last.open) {
     return candidate("MEAN_REVERSION", "BUY", m15, "Range regime; close is at least 1.5 ATR below recent mean with bullish rejection.", { mean, extension });
   }
-  if (extension >= 1.5 && last.close < last.open) {
+  if (extension >= extensionThresholdAtr && last.close < last.open) {
     return candidate("MEAN_REVERSION", "SELL", m15, "Range regime; close is at least 1.5 ATR above recent mean with bearish rejection.", { mean, extension });
   }
   return { strategy: "MEAN_REVERSION", status: "REJECTED", reason: "No sufficiently extended range rejection." };

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDatasetManifest, splitDatasetChronologically } from "../src/research/dataset-manifest.js";
-import { runResearchBacktest, compareResearchStrategies } from "../src/research/backtest.js";
+import { runResearchBacktest, compareResearchStrategies, summarizeRegimeBreakdown } from "../src/research/backtest.js";
 import { evaluateFrozenSMC, FROZEN_SMC_VERSION } from "../src/research/smc-benchmark.js";
 
 const M15 = 15 * 60 * 1000;
@@ -63,6 +63,23 @@ test("frozen SMC benchmark ignores candles that have not closed at decision time
     m15: [...input.m15, { time: decisionTimeMs, open: 1.2, high: 1.21, low: 1.19, close: 1.205 }]
   });
   assert.deepEqual(withFuture, baseline);
+});
+
+test("regime breakdown reports closed performance and unresolved/rejected counts separately", () => {
+  const result = summarizeRegimeBreakdown([
+    { regime: "TREND_UP", status: "CLOSED", netR: 2, grossR: 2.1 },
+    { regime: "TREND_UP", status: "CLOSED", netR: -1, grossR: -0.9 },
+    { regime: "TREND_UP", status: "UNRESOLVED_END" },
+    { regime: "RANGE", status: "REJECTED" }
+  ]);
+  assert.equal(result.TREND_UP.candidates, 3);
+  assert.equal(result.TREND_UP.closedTrades, 2);
+  assert.equal(result.TREND_UP.wins, 1);
+  assert.equal(result.TREND_UP.losses, 1);
+  assert.equal(result.TREND_UP.netR, 1);
+  assert.equal(result.TREND_UP.unresolved, 1);
+  assert.equal(result.RANGE.rejected, 1);
+  assert.equal(result.RANGE.closedTrades, 0);
 });
 
 test("dataset manifest fingerprints identical canonical candle content deterministically", async () => {

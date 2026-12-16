@@ -110,6 +110,63 @@ test("regime classifier recognises a completed breakout followed by a retest", (
   assert.equal(classifyMarketRegime(input).regime, "BREAKOUT_EXPANSION");
 });
 
+test("extreme volatility veto takes precedence over a breakout-shaped retest", () => {
+  const m15 = makeSeries(80, 15 * 60 * 1000, () => 100);
+  for (let i = 66; i <= 77; i++) {
+    const close = i % 2 ? 100 : 90;
+    m15[i] = {
+      time: base + i * 15 * 60 * 1000,
+      open: close - 0.02,
+      high: close + 0.2,
+      low: close - 0.2,
+      close
+    };
+  }
+  m15[78] = {
+    time: base + 78 * 15 * 60 * 1000,
+    open: 100,
+    high: 103,
+    low: 99.9,
+    close: 102
+  };
+  m15[79] = {
+    time: base + 79 * 15 * 60 * 1000,
+    open: 101.2,
+    high: 102,
+    low: 100.1,
+    close: 101.5
+  };
+  const input = inputFor(
+    makeSeries(60, 4 * HOUR, i => 100 + i * 0.01),
+    makeSeries(60, HOUR, i => 100 + i * 0.01),
+    m15
+  );
+  const result = classifyMarketRegime(input);
+  assert.equal(result.regime, "HIGH_VOLATILITY");
+  assert.ok(result.metrics.volatilityRatio >= 2.2);
+});
+
+test("volatility ratio compares current ATR with a non-overlapping baseline", () => {
+  const m15 = makeSeries(80, 15 * 60 * 1000, () => 100);
+  for (let i = 66; i < 80; i++) {
+    const close = i % 2 ? 100 : 90;
+    m15[i] = {
+      time: base + i * 15 * 60 * 1000,
+      open: close - 0.02,
+      high: close + 0.2,
+      low: close - 0.2,
+      close
+    };
+  }
+  const result = classifyMarketRegime(inputFor(
+    makeSeries(60, 4 * HOUR, i => 100 + i * 0.01),
+    makeSeries(60, HOUR, i => 100 + i * 0.01),
+    m15
+  ));
+  assert.equal(result.regime, "HIGH_VOLATILITY");
+  assert.ok(result.metrics.volatilityRatio >= 2.2);
+});
+
 test("hybrid router abstains in UNCERTAIN and HIGH_VOLATILITY regimes", () => {
   const candidate = { strategy: "TREND_CONTINUATION", status: "CANDIDATE", side: "BUY" };
   assert.equal(selectHybridCandidate({ regime: "UNCERTAIN" }, [candidate]).status, "NO_TRADE");
