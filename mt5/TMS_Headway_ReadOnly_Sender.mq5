@@ -96,12 +96,16 @@ string JsonNumber(const double value, const int digits)
 }
 
 bool GetPositionOpenDetails(const ulong positionId, double &entryPrice,
-                            datetime &openedAt, ENUM_DEAL_TYPE &openType)
+                            datetime &openedAt, ENUM_DEAL_TYPE &openType,
+                            double &openedVolume, double &openingCommission,
+                            double &openingFee)
 {
    if(!HistorySelectByPosition(positionId)) return false;
 
    double totalVolume = 0.0;
    double weightedPrice = 0.0;
+   openingCommission = 0.0;
+   openingFee = 0.0;
    long firstTime = 0;
    bool found = false;
 
@@ -129,11 +133,14 @@ bool GetPositionOpenDetails(const ulong positionId, double &entryPrice,
       }
       weightedPrice += volume * price;
       totalVolume += volume;
+      openingCommission += HistoryDealGetDouble(ticket, DEAL_COMMISSION);
+      openingFee += HistoryDealGetDouble(ticket, DEAL_FEE);
       found = true;
    }
 
    if(!found || totalVolume <= 0) return false;
    entryPrice = weightedPrice / totalVolume;
+   openedVolume = totalVolume;
    openedAt = (datetime)firstTime;
    return true;
 }
@@ -152,9 +159,13 @@ bool SendClosedDeal(const ulong ticket)
 
    ulong positionId = (ulong)HistoryDealGetInteger(ticket, DEAL_POSITION_ID);
    double entryPrice = 0.0;
+   double openedVolume = 0.0;
+   double openingCommission = 0.0;
+   double openingFee = 0.0;
    datetime openedAt = 0;
    ENUM_DEAL_TYPE openType = DEAL_TYPE_BUY;
-   if(!GetPositionOpenDetails(positionId, entryPrice, openedAt, openType))
+   if(!GetPositionOpenDetails(positionId, entryPrice, openedAt, openType,
+                              openedVolume, openingCommission, openingFee))
    {
       Print("TMS Headway: cannot resolve opening deal for position ", positionId,
             "; will retry on next scan.");
@@ -168,6 +179,12 @@ bool SendClosedDeal(const ulong ticket)
    double commission = HistoryDealGetDouble(ticket, DEAL_COMMISSION);
    double swap = HistoryDealGetDouble(ticket, DEAL_SWAP);
    double fee = HistoryDealGetDouble(ticket, DEAL_FEE);
+   if(openedVolume > 0.0)
+   {
+      double openingCostShare = volume / openedVolume;
+      commission += openingCommission * openingCostShare;
+      fee += openingFee * openingCostShare;
+   }
    string side = (openType == DEAL_TYPE_BUY) ? "BUY" : "SELL";
    string currency = AccountInfoString(ACCOUNT_CURRENCY);
 
@@ -179,7 +196,7 @@ bool SendClosedDeal(const ulong ticket)
    }
 
    int priceDigits = (int)SymbolInfoInteger(rawSymbol, SYMBOL_DIGITS);
-   int volumeDigits = 2;
+   int volumeDigits = 8;
    string body = "{\"version\":1,\"broker\":\"HEADWAY\",\"platform\":\"MT5\",\"deals\":[{";
    body += "\"dealId\":\"" + (string)ticket + "\",";
    body += "\"symbol\":\"" + symbol + "\",";
@@ -190,10 +207,10 @@ bool SendClosedDeal(const ulong ticket)
    body += "\"exitPrice\":" + JsonNumber(exitPrice, priceDigits) + ",";
    body += "\"openedAt\":" + (string)(long)openedAt + ",";
    body += "\"closedAt\":" + (string)(long)closedAt + ",";
-   body += "\"profit\":" + JsonNumber(profit, 2) + ",";
-   body += "\"commission\":" + JsonNumber(commission, 2) + ",";
-   body += "\"swap\":" + JsonNumber(swap, 2) + ",";
-   body += "\"fee\":" + JsonNumber(fee, 2) + ",";
+   body += "\"profit\":" + JsonNumber(profit, 8) + ",";
+   body += "\"commission\":" + JsonNumber(commission, 8) + ",";
+   body += "\"swap\":" + JsonNumber(swap, 8) + ",";
+   body += "\"fee\":" + JsonNumber(fee, 8) + ",";
    body += "\"currency\":\"" + currency + "\"}]}";
 
    string timestamp = (string)(long)TimeGMT();
