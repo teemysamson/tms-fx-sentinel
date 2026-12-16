@@ -130,6 +130,75 @@ test("comparison runs all specialists and hybrid against the same dataset finger
   ]);
 });
 
+function breakoutDataset(stopFirst = false) {
+  const m15 = makeBars(500, M15, () => 100);
+  m15[100] = {
+    time: start + 100 * M15,
+    open: 100,
+    high: 101.2,
+    low: 99.9,
+    close: 101
+  };
+  m15[101] = {
+    time: start + 101 * M15,
+    open: 100.8,
+    high: 101.3,
+    low: 100.1,
+    close: 101.1
+  };
+  m15[102] = {
+    time: start + 102 * M15,
+    open: 101.1,
+    high: 101.5,
+    low: 100.9,
+    close: 101.3
+  };
+  m15[103] = {
+    time: start + 103 * M15,
+    open: 101.3,
+    high: stopFirst ? 104 : 104,
+    low: stopFirst ? 99.7 : 101.2,
+    close: 103.8
+  };
+  return createDatasetManifest(datasetInput({ m15 }));
+}
+
+test("backtest enters at next M15 open and subtracts explicit execution costs", async () => {
+  const dataset = await breakoutDataset(false);
+  const result = runResearchBacktest({
+    dataset,
+    strategy: "BREAKOUT_RETEST",
+    costs: {
+      spreadPrice: 0.02,
+      slippagePrice: 0.01,
+      commissionR: 0.02,
+      swapCostRPerM15Bar: 0.001
+    },
+    evaluationStartMs: start + 90 * M15,
+    evaluationEndMs: start + 150 * M15
+  });
+  const trade = result.trades.find(item => item.status === "CLOSED");
+  assert.ok(trade, JSON.stringify(result.trades));
+  assert.equal(trade.outcome, "TARGET");
+  assert.equal(trade.entryTime, start + 102 * M15);
+  assert.ok(trade.totalCostR > 0);
+  assert.ok(trade.netR < trade.grossR);
+});
+
+test("backtest resolves same-candle stop and target ambiguity stop-first", async () => {
+  const dataset = await breakoutDataset(true);
+  const result = runResearchBacktest({
+    dataset,
+    strategy: "BREAKOUT_RETEST",
+    evaluationStartMs: start + 90 * M15,
+    evaluationEndMs: start + 150 * M15
+  });
+  const trade = result.trades.find(item => item.status === "CLOSED");
+  assert.ok(trade, JSON.stringify(result.trades));
+  assert.equal(trade.outcome, "STOP");
+  assert.ok(trade.grossR < 0);
+});
+
 test("simulator reports insufficient history rather than fabricating results", async () => {
   const dataset = await createDatasetManifest({
     ...datasetInput(),
