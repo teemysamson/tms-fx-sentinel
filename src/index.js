@@ -368,28 +368,112 @@ async function getUser(env, chatId) {
   }
 }
 
+async function updateStringIndex(env, key, value, shouldInclude, lockName) {
+  if (!hasKV(env)) return false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const locked = await acquireBestEffortLock(env, lockName, 5);
+    if (!locked) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      continue;
+    }
+    try {
+      let values = [];
+      const raw = await getKV(env, key);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) values = parsed.map(String);
+        } catch { console.error("Invalid KV index JSON:", key); }
+      }
+      const set = new Set(values);
+      if (shouldInclude) set.add(String(value));
+      else set.delete(String(value));
+      await putKV(env, key, JSON.stringify([...set]));
+      return true;
+    } finally {
+      await releaseLock(env, lockName);
+    }
+  }
+  console.error("KV index update deferred because its lock was busy:", key);
+  return false;
+}
+
 async function saveUser(env, chatId, user) {
   await putKV(env, `user:${chatId}`, JSON.stringify(user));
+  const active = user?.notifications === true || user?.technicalSignals === true;
+  try {
+    await updateStringIndex(env, "subscribers:v1", chatId, active, "subscriber-index");
+  } catch (error) {
+    // User settings are already saved; index maintenance must not break the command.
+    console.error("Subscriber index update failed:", errorText(error));
+  }
+}
+
+async function migrateSubscriberIndex(env) {
+  if (!hasKV(env) || await getKV(env, "subscribers-index-ready:v1")) return true;
+  const retryAfter = Number(await getKV(env, "subscribers-index-retry:v1") || 0);
+  if (retryAfter > Date.now()) return false;
+  const locked = await acquireBestEffortLock(env, "subscriber-index-migration", 30);
+  if (!locked) return false;
+  try {
+    if (await getKV(env, "subscribers-index-ready:v1")) return true;
+    const ids = [];
+    let cursor;
+    do {
+      const page = await env.ALERTS.list({
+        prefix: "user:", limit: 1000, ...(cursor ? { cursor } : {})
+      });
+      for (const item of page.keys || []) {
+        const chatId = item.name.slice(5);
+        const user = await getUser(env, chatId);
+        if (user?.notifications === true || user?.technicalSignals === true) ids.push(chatId);
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+      if (!page.list_complete && !cursor) throw new Error("Subscriber migration listing returned no cursor.");
+    } while (cursor);
+    // Preserve subscriber changes made while the legacy scan was running.
+    const currentRaw = await getKV(env, "subscribers:v1");
+    if (currentRaw) {
+      try {
+        const current = JSON.parse(currentRaw);
+        if (Array.isArray(current)) ids.push(...current.map(String));
+      } catch { console.error("Invalid existing subscriber index during migration."); }
+    }
+    await putKV(env, "subscribers:v1", JSON.stringify([...new Set(ids)]));
+    // Keep the index and migration marker durable together.
+    await putKV(env, "subscribers-index-ready:v1", "1");
+    return true;
+  } catch (error) {
+    console.error("One-time subscriber index migration deferred:", errorText(error));
+    await putKV(env, "subscribers-index-retry:v1", String(Date.now() + 60 * 60 * 1000), { expirationTtl: 3600 });
+    return false;
+  } finally {
+    await releaseLock(env, "subscriber-index-migration");
+  }
 }
 
 async function listSubscribers(env) {
   if (!hasKV(env)) return [];
+  await migrateSubscriberIndex(env);
+  const raw = await getKV(env, "subscribers:v1");
+  let chatIds = [];
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) chatIds = [...new Set(parsed.map(String))];
+    } catch { console.error("Invalid subscriber index JSON."); }
+  }
   const subscribers = [];
-  let cursor = undefined;
-  do {
-    const options = { prefix: "user:", limit: 1000 };
-    if (cursor) options.cursor = cursor;
-    const page = await env.ALERTS.list(options);
-    for (const key of page.keys || []) {
-      const chatId = key.name.slice(5);
-      const user = await getUser(env, chatId);
-      if (user?.notifications === true || user?.technicalSignals === true) subscribers.push({ chatId, user });
-    }
-    cursor = page.list_complete ? undefined : page.cursor;
-    if (!page.list_complete && !cursor) {
-      throw new Error("KV subscriber listing returned an incomplete page without a cursor.");
-    }
-  } while (cursor);
+  const stale = [];
+  for (const chatId of chatIds) {
+    const user = await getUser(env, chatId);
+    if (user?.notifications === true || user?.technicalSignals === true) {
+      subscribers.push({ chatId, user });
+    } else stale.push(chatId);
+  }
+  for (const chatId of stale) {
+    await updateStringIndex(env, "subscribers:v1", chatId, false, "subscriber-index");
+  }
   return subscribers;
 }
 
@@ -853,25 +937,20 @@ async function captureCandleHistory(env) {
   return { captured, failures };
 }
 
+function recentArchiveDays(count = 50) {
+  const days = [];
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  for (let offset = 0; offset < count; offset++) {
+    days.push(utcDay(today.getTime() - offset * 86400000));
+  }
+  return days;
+}
+
 async function readArchivedCandles(env, symbol, interval, limit) {
   if (!hasKV(env)) return [];
   const prefix = `${HISTORY_ARCHIVE_PREFIX}${interval}:`;
-  const cutoffDay = utcDay(Date.now() - 50 * 86400000);
-  const keys = [];
-  let cursor;
-  do {
-    const page = await env.ALERTS.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
-    for (const item of page.keys || []) {
-      const day = item.name.slice(prefix.length);
-      if (day >= cutoffDay) keys.push(item.name);
-    }
-    cursor = page.list_complete ? undefined : page.cursor;
-    if (!page.list_complete && !cursor) {
-      throw new Error("KV candle archive listing returned an incomplete page without a cursor.");
-    }
-  } while (cursor);
-
-  keys.sort();
+  const keys = recentArchiveDays(50).map(day => `${prefix}${day}`);
   const records = await Promise.all(keys.map(key => getKV(env, key)));
   const bars = [];
   for (const raw of records) {
@@ -891,21 +970,16 @@ async function historyArchiveStatus(env) {
   const lines = ["🗄️ TMS FX SENTINEL — CANDLE ARCHIVE"];
   for (const interval of ["4h", "1h", "15m"]) {
     const prefix = `${HISTORY_ARCHIVE_PREFIX}${interval}:`;
-    const keys = [];
-    let cursor;
-    do {
-      const page = await env.ALERTS.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
-      for (const item of page.keys || []) keys.push(item.name);
-      cursor = page.list_complete ? undefined : page.cursor;
-      if (!page.list_complete && !cursor) throw new Error("Incomplete archive listing.");
-    } while (cursor);
-    keys.sort();
-    lines.push(`${interval}: ${keys.length} daily partitions`);
-    lines.push(keys.length
-      ? `Coverage: ${keys[0].slice(prefix.length)} to ${keys.at(-1).slice(prefix.length)}`
+    const days = recentArchiveDays(50);
+    const values = await Promise.all(days.map(day => getKV(env, `${prefix}${day}`)));
+    const existing = days.filter((day, index) => values[index] !== null).sort();
+    lines.push(`${interval}: ${existing.length} daily partitions`);
+    lines.push(existing.length
+      ? `Coverage: ${existing[0]} to ${existing.at(-1)}`
       : "Coverage: waiting for first capture");
   }
   lines.push("", "The archive grows from completed candles captured by the five-minute Worker schedule.");
+  lines.push("Archive lookup uses direct daily-key reads; it does not scan the KV namespace.");
   return lines.join("\n");
 }
 
@@ -1734,6 +1808,8 @@ async function enqueueBacktestAll(env, chatId, updateId) {
     symbolDispatchedAt: Object.fromEntries(SYMBOLS.map(symbol => [symbol, Date.now()]))
   };
   await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+  await putKV(env, `backtest-latest:${chatId}`, jobId, { expirationTtl: 86400 });
+  await updateStringIndex(env, "backtest-active:v1", jobId, true, "backtest-index");
 
   try {
     await env.BACKTEST_QUEUE.sendBatch(
@@ -1748,6 +1824,7 @@ async function enqueueBacktestAll(env, chatId, updateId) {
     );
   } catch (error) {
     try { await env.ALERTS.delete(jobKey); } catch {}
+    await updateStringIndex(env, "backtest-active:v1", jobId, false, "backtest-index");
     throw error;
   }
 
@@ -1781,6 +1858,7 @@ async function finalizeBacktestJob(env, jobKey, job) {
   job.status = "completed";
   job.completedAt = new Date().toISOString();
   await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+  await updateStringIndex(env, "backtest-active:v1", job.jobId, false, "backtest-index");
   return true;
 }
 
@@ -1830,40 +1908,51 @@ async function processBacktestQueue(batch, env) {
 
 async function recoverBacktestJobs(env) {
   if (!hasKV(env) || !env.BACKTEST_QUEUE) return;
-  let cursor;
-  do {
-    const page = await env.ALERTS.list({ prefix: "backtest-job:", limit: 100, ...(cursor ? { cursor } : {}) });
-    for (const item of page.keys || []) {
-      const raw = await getKV(env, item.name);
-      if (!raw) continue;
-      let job;
-      try { job = JSON.parse(raw); } catch { continue; }
-      if (!job?.jobId || !job.chatId || job.finalSent || job.status === "completed") continue;
-      const age = Date.now() - Date.parse(job.updatedAt || job.createdAt || 0);
-      if (job.status === "finalizing" && age < 10 * 60 * 1000) continue;
-      const completed = new Set(job.symbolsCompleted || []);
-      const dispatched = job.symbolDispatchedAt || {};
-      const now = Date.now();
-      const missing = SYMBOLS.filter(symbol => !completed.has(symbol));
-      for (const symbol of missing) {
-        if (dispatched[symbol] && now - dispatched[symbol] < 10 * 60 * 1000) continue;
-        await env.BACKTEST_QUEUE.send({
-          type: "backtest_symbol", jobId: job.jobId, symbol, chatId: job.chatId
-        });
-        dispatched[symbol] = now;
-      }
-      job.symbolDispatchedAt = dispatched;
-      job.status = "running";
-      job.updatedAt = new Date().toISOString();
-      if (job.finalizingAt && now - job.finalizingAt >= 10 * 60 * 1000) {
-        job.finalizing = false;
-        job.finalizingAt = null;
-      }
-      await putKV(env, item.name, JSON.stringify(job), { expirationTtl: 86400 });
-      if (missing.length === 0) await finalizeBacktestJob(env, item.name, job);
+  const rawIndex = await getKV(env, "backtest-active:v1");
+  let jobIds = [];
+  if (rawIndex) {
+    try {
+      const parsed = JSON.parse(rawIndex);
+      if (Array.isArray(parsed)) jobIds = [...new Set(parsed.map(String))];
+    } catch { console.error("Invalid active backtest index JSON."); }
+  }
+  const stale = [];
+  for (const jobId of jobIds) {
+    const jobKey = `backtest-job:${jobId}`;
+    const raw = await getKV(env, jobKey);
+    if (!raw) { stale.push(jobId); continue; }
+    let job;
+    try { job = JSON.parse(raw); } catch { stale.push(jobId); continue; }
+    if (!job?.jobId || !job.chatId || job.finalSent || job.status === "completed") {
+      stale.push(jobId);
+      continue;
     }
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
+    const age = Date.now() - Date.parse(job.updatedAt || job.createdAt || 0);
+    if (job.status === "finalizing" && age < 10 * 60 * 1000) continue;
+    const completed = new Set(job.symbolsCompleted || []);
+    const dispatched = job.symbolDispatchedAt || {};
+    const now = Date.now();
+    const missing = SYMBOLS.filter(symbol => !completed.has(symbol));
+    for (const symbol of missing) {
+      if (dispatched[symbol] && now - dispatched[symbol] < 10 * 60 * 1000) continue;
+      await env.BACKTEST_QUEUE.send({
+        type: "backtest_symbol", jobId: job.jobId, symbol, chatId: job.chatId
+      });
+      dispatched[symbol] = now;
+    }
+    job.symbolDispatchedAt = dispatched;
+    job.status = "running";
+    job.updatedAt = new Date().toISOString();
+    if (job.finalizingAt && now - job.finalizingAt >= 10 * 60 * 1000) {
+      job.finalizing = false;
+      job.finalizingAt = null;
+    }
+    await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
+    if (missing.length === 0) await finalizeBacktestJob(env, jobKey, job);
+  }
+  for (const jobId of stale) {
+    await updateStringIndex(env, "backtest-active:v1", jobId, false, "backtest-index");
+  }
 }
 
 async function backtestAll(env) {
@@ -1945,26 +2034,21 @@ async function handleCommand(env, update) {
     }
     if (command === "/scan") return replyLong(env, chatId, await scanAllMarkets());
     if (command === "/backtest" && argument === "STATUS") {
-      const page = await env.ALERTS.list({ prefix: "backtest-job:", limit: 100 });
-      const jobs = [];
-      for (const item of (page.keys || []).slice(-5).reverse()) {
-        const raw = await getKV(env, item.name);
-        if (!raw) continue;
-        try {
-          const job = JSON.parse(raw);
-          if (String(job.chatId) !== String(chatId)) continue;
-          const reportPage = await env.ALERTS.list({ prefix: `backtest-report:${job.jobId}:`, limit: 20 });
-          const completedSymbols = new Set((reportPage.keys || [])
-            .map(key => key.name.split(":").pop())
-            .filter(symbol => SYMBOLS.includes(symbol)));
-          const done = completedSymbols.size;
-          const displayStatus = job.finalSent || job.status === "completed"
-            ? "completed"
-            : done === SYMBOLS.length ? "finalizing" : job.status || "unknown";
-          jobs.push(`Job ${job.jobId}: ${displayStatus} — ${done}/${SYMBOLS.length} instruments`);
-        } catch {}
-      }
-      return reply(env, chatId, jobs.length ? ["📊 BACKTEST JOB STATUS", ...jobs].join("\n") : "No recent backtest jobs found.");
+      const jobId = await getKV(env, `backtest-latest:${chatId}`);
+      if (!jobId) return reply(env, chatId, "No recent backtest job found for this chat.");
+      const raw = await getKV(env, `backtest-job:${jobId}`);
+      if (!raw) return reply(env, chatId, "The latest backtest record has expired.");
+      let job;
+      try { job = JSON.parse(raw); }
+      catch { return reply(env, chatId, "The latest backtest record is unreadable."); }
+      const done = new Set((job.symbolsCompleted || []).filter(symbol => SYMBOLS.includes(symbol))).size;
+      const displayStatus = job.finalSent || job.status === "completed"
+        ? "completed"
+        : done === SYMBOLS.length ? "finalizing" : job.status || "unknown";
+      return reply(env, chatId, [
+        "📊 BACKTEST JOB STATUS",
+        `Job ${job.jobId}: ${displayStatus} — ${done}/${SYMBOLS.length} instruments`
+      ].join("\n"));
     }
     if (command === "/backtest") {
       if (argument === "ALL") {
