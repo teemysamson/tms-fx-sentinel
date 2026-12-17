@@ -120,3 +120,6 @@ If a candidate fails, retain it as a research result; do not relax gates simply 
 - **R6:** Shadow/demo observation only after research acceptance.
 
 No research milestone authorizes a production deployment. Production integration requires separate review and explicit approval.
+
+
+The backtest comparison includes both the frozen production SMC benchmark and the separate `SMC_ALIGNED_SWEEP_VARIANT`. The latter tests whether selecting the newest trend-aligned sweep changes candidate frequency and out-of-sample performance; it is not promoted to production without evidence.

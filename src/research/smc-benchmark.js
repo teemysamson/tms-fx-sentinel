@@ -136,7 +136,7 @@ function getTrend(bars) {
   return "NEUTRAL";
 }
 
-function detectLiquiditySweep(bars) {
+function detectLiquiditySweep(bars, requiredDirection = null) {
   if (!Array.isArray(bars) || bars.length < 20) return null;
   const start = Math.max(10, bars.length - CONFIG.sweepLookbackH1);
   // Preserve V12's newest-qualifying-sweep policy exactly.
@@ -155,6 +155,7 @@ function detectLiquiditySweep(bars) {
       candleHigh: candle.high, candleLow: candle.low, candleClose: candle.close
     };
     if (sweptHigh && sweptLow) {
+      if (requiredDirection) continue;
       return {
         ...common, direction: "AMBIGUOUS", sweptHigh: true, sweptLow: true,
         highLevel: sweptHigh.price, lowLevel: sweptLow.price,
@@ -163,6 +164,7 @@ function detectLiquiditySweep(bars) {
       };
     }
     if (sweptLow) {
+      if (requiredDirection && requiredDirection !== "BULLISH") continue;
       return {
         ...common, direction: "BULLISH", sweptHigh: false, sweptLow: true,
         level: sweptLow.price, extreme: candle.low,
@@ -170,6 +172,7 @@ function detectLiquiditySweep(bars) {
       };
     }
     if (sweptHigh) {
+      if (requiredDirection && requiredDirection !== "BEARISH") continue;
       return {
         ...common, direction: "BEARISH", sweptHigh: true, sweptLow: false,
         level: sweptHigh.price, extreme: candle.high,
@@ -263,7 +266,7 @@ function findFVGRetest(bars, side, sweep) {
 }
 
 /** Evaluate the frozen production benchmark using only fully closed candles. */
-export function evaluateFrozenSMC(input) {
+function evaluateSMC(input, alignedSweepOnly) {
   if (!input || !Number.isFinite(input.decisionTimeMs) || input.decisionTimeMs <= 0) {
     throw new TypeError("decisionTimeMs is required for the frozen SMC benchmark.");
   }
@@ -271,8 +274,8 @@ export function evaluateFrozenSMC(input) {
   const h1 = closedCandlesAt(input.h1 || [], "1h", input.decisionTimeMs);
   const m15 = closedCandlesAt(input.m15 || [], "15m", input.decisionTimeMs);
   const base = {
-    strategy: "SMC_FROZEN_BENCHMARK",
-    benchmarkVersion: FROZEN_SMC_VERSION,
+    strategy: alignedSweepOnly ? "SMC_ALIGNED_SWEEP_VARIANT" : "SMC_FROZEN_BENCHMARK",
+    benchmarkVersion: alignedSweepOnly ? "SMC_ALIGNED_SWEEP_V1" : FROZEN_SMC_VERSION,
     side: "WAIT", trend: "UNKNOWN",
     structure: { direction: "UNKNOWN", reason: "Not evaluated" },
     sweep: null, displacement: false, fvg: null,
@@ -284,7 +287,7 @@ export function evaluateFrozenSMC(input) {
   }
   const trend = getTrend(h4);
   const structure = getStructure(h1);
-  const sweep = detectLiquiditySweep(h1);
+  const sweep = detectLiquiditySweep(h1, alignedSweepOnly ? trend : null);
   const volatility = atr(m15, 14);
   const current = { ...base, trend, structure, sweep, volatility };
   if (!volatility || volatility <= 0) {
@@ -329,4 +332,15 @@ export function evaluateFrozenSMC(input) {
     signalTime: m15[sequence.retestIndex].time,
     status: "CANDIDATE", stage: "CONFIRMED", reason: "All strategy conditions passed."
   };
+}
+
+
+/** Exact frozen policy: newest qualifying sweep, even if opposing. */
+export function evaluateFrozenSMC(input) {
+  return evaluateSMC(input, false);
+}
+
+/** Research-only alternative: newest H1 sweep aligned with the H4 trend. */
+export function evaluateAlignedSweepSMC(input) {
+  return evaluateSMC(input, true);
 }

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createDatasetManifest, splitDatasetChronologically } from "../src/research/dataset-manifest.js";
 import { runResearchBacktest, compareResearchStrategies, summarizeRegimeBreakdown } from "../src/research/backtest.js";
-import { evaluateFrozenSMC, FROZEN_SMC_VERSION } from "../src/research/smc-benchmark.js";
+import { evaluateFrozenSMC, evaluateAlignedSweepSMC, FROZEN_SMC_VERSION } from "../src/research/smc-benchmark.js";
 
 const M15 = 15 * 60 * 1000;
 const H1 = 60 * 60 * 1000;
@@ -45,6 +45,19 @@ test("frozen SMC benchmark rejects insufficient fully closed history", () => {
   assert.equal(result.status, "REJECTED");
   assert.equal(result.stage, "HISTORY");
   assert.equal(result.benchmarkVersion, FROZEN_SMC_VERSION);
+});
+
+test("aligned-sweep SMC variant is independently named and rejects insufficient history", () => {
+  const result = evaluateAlignedSweepSMC({
+    decisionTimeMs: start + 500 * H4,
+    h4: makeBars(109, H4),
+    h1: makeBars(100, H1),
+    m15: makeBars(200, M15)
+  });
+  assert.equal(result.strategy, "SMC_ALIGNED_SWEEP_VARIANT");
+  assert.equal(result.benchmarkVersion, "SMC_ALIGNED_SWEEP_V1");
+  assert.equal(result.status, "REJECTED");
+  assert.equal(result.stage, "HISTORY");
 });
 
 test("frozen SMC benchmark ignores candles that have not closed at decision time", () => {
@@ -171,10 +184,10 @@ test("backtest result is tied to the dataset fingerprint and reports costs", asy
 test("comparison runs all specialists and hybrid against the same dataset fingerprint", async () => {
   const dataset = await createDatasetManifest(datasetInput());
   const result = compareResearchStrategies({ dataset });
-  assert.equal(result.results.length, 5);
+  assert.equal(result.results.length, 6);
   assert.ok(result.results.every(item => item.fingerprint === dataset.fingerprint));
   assert.deepEqual(result.comparison.map(item => item.strategy), [
-    "TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "HYBRID"
+    "TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "SMC_ALIGNED_SWEEP_VARIANT", "HYBRID"
   ]);
 });
 

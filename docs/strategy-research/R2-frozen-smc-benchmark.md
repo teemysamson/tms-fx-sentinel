@@ -54,3 +54,8 @@ node --experimental-default-type=module --test tests/research-*.test.js
 ```
 
 A passing synthetic suite validates the harness mechanics, not strategy profitability.
+
+
+## Separate aligned-sweep research variant
+
+A separately named `SMC_ALIGNED_SWEEP_VARIANT` / `SMC_ALIGNED_SWEEP_V1` is available for controlled comparison. It scans H1 sweeps newest-to-oldest but skips opposing and ambiguous sweeps, accepting the newest qualifying sweep aligned with the already-computed H4 trend. The frozen `SMC_FROZEN_BENCHMARK` remains unchanged and continues to preserve the original newest-qualifying-sweep policy. This is a hypothesis to test, not an assumed improvement. Both variants still use the common research targetR exit model described above.
