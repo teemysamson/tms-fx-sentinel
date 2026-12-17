@@ -331,7 +331,7 @@ export function runResearchBacktest({
   return {
     symbol: dataset.symbol,
     strategy,
-    benchmarkVersion: strategy === "SMC_FROZEN_BENCHMARK" ? FROZEN_SMC_VERSION : null,
+    benchmarkVersion: strategy === "SMC_FROZEN_BENCHMARK" ? FROZEN_SMC_VERSION : strategy === "SMC_ALIGNED_SWEEP_EXPERIMENT" ? ALIGNED_SMC_VERSION : null,
     status: "COMPLETED",
     fingerprint: dataset.fingerprint,
     evaluation: { startMs: evaluationStartMs, endMs: evaluationEndMs },
