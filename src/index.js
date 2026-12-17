@@ -326,6 +326,7 @@ async function renderSmartMoneyChart(symbol, candles, setup) {
 }
 
 async function sendAnalysisReport(env, chatId, report) {
+  let message = report.message;
   if (report.chart) {
     try {
       const bytes = await renderSmartMoneyChart(
@@ -333,13 +334,22 @@ async function sendAnalysisReport(env, chatId, report) {
       );
       await sendPhoto(
         env.TELEGRAM_BOT_TOKEN, chatId, bytes,
-        `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`
+        `TMS M15 MARKET CHART • ${report.chart.symbol} • ${report.chart.setup.side || "WAIT"}`
       );
     } catch (error) {
       console.error("Smart money chart delivery failed:", errorText(error));
+      message += "\\n\\n⚠️ Chart image could not be generated or delivered. The text analysis is still valid as a status report; no trade should be inferred.";
     }
   }
-  return replyLong(env, chatId, report.message);
+  return replyLong(env, chatId, message);
+}
+
+async function sendFullMarketScan(env, chatId) {
+  const reports = await Promise.all(SYMBOLS.map(symbol => analyzeMarketReport(symbol)));
+  for (const report of reports) await sendAnalysisReport(env, chatId, report);
+  return reply(env, chatId,
+    "📡 FULL MARKET SCAN COMPLETE\\n\\nEach instrument was sent as a separate analysis. Any attached chart is visual context only. WATCH and NO BIAS are not entry signals; only a confirmed setup contains entry, SL and TP."
+  );
 }
 
 // --------------------------------------------------
@@ -1410,7 +1420,7 @@ async function analyzeMarketReport(symbol) {
         `Take profit 1 (50%): ${num(setup.tp1, d)} (1:${CONFIG.tp1RewardRisk})`,
         `Take profit 2 (remaining 50%): ${num(setup.tp2, d)} (1:${CONFIG.rewardRisk})`,
         "Risk: 1R | TP1: 1.5R | TP2: 3R", "",
-        "Smart Money chart: attached when chart rendering is available.",
+        "M15 chart: attached above when chart rendering is available.",
         "Signal is based on completed candles. Check spread and execution before any trade.",
         "Experimental research only. No orders are placed."
       ].join("\n"),
@@ -2040,7 +2050,7 @@ async function handleCommand(env, update) {
       const report = await analyzeMarketReport(argument || "XAUUSD");
       return sendAnalysisReport(env, chatId, report);
     }
-    if (command === "/scan") return replyLong(env, chatId, await scanAllMarkets());
+    if (command === "/scan") return sendFullMarketScan(env, chatId);
     if (command === "/backtest" && argument === "STATUS") {
       const jobId = await getKV(env, `backtest-latest:${chatId}`);
       if (!jobId) return reply(env, chatId, "No recent backtest job found for this chat.");
