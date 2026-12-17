@@ -338,7 +338,7 @@ async function sendAnalysisReport(env, chatId, report) {
       );
     } catch (error) {
       console.error("Smart money chart delivery failed:", errorText(error));
-      message += "\\n\\n⚠️ Chart image could not be generated or delivered. The text analysis is still valid as a status report; no trade should be inferred.";
+      message += "\n\n⚠️ Chart image could not be generated or delivered. The text analysis is still valid as a status report; no trade should be inferred.";
     }
   }
   return replyLong(env, chatId, message);
@@ -348,7 +348,7 @@ async function sendFullMarketScan(env, chatId) {
   const reports = await Promise.all(SYMBOLS.map(symbol => analyzeMarketReport(symbol)));
   for (const report of reports) await sendAnalysisReport(env, chatId, report);
   return reply(env, chatId,
-    "📡 FULL MARKET SCAN COMPLETE\\n\\nEach instrument was sent as a separate analysis. Any attached chart is visual context only. WATCH and NO BIAS are not entry signals; only a confirmed setup contains entry, SL and TP."
+    "📡 FULL MARKET SCAN COMPLETE\n\nEach instrument was sent as a separate analysis. Any attached chart is visual context only. WATCH and NO BIAS are not entry signals; only a confirmed setup contains entry, SL and TP."
   );
 }
 
