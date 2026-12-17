@@ -4,7 +4,9 @@ on:
   pull_request:
     paths:
       - "src/research/**"
-      - "tests/research-*.test.js"
+      - "src/index.js"
+      - "src/risk-targets.js"
+      - "tests/*.test.js"
       - ".github/workflows/research-tests.yml"
   push:
     branches:
@@ -40,4 +42,4 @@ jobs:
           node-version: "22"
 
       - name: Run isolated research tests
-        run: node --experimental-default-type=module --test tests/research-*.test.js
+        run: node --experimental-default-type=module --test tests/*.test.js
