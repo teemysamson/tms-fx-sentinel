@@ -43,5 +43,10 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run isolated research tests
+      - name: Check Worker and risk module syntax
+        run: |
+          node --experimental-default-type=module --check src/index.js
+          node --experimental-default-type=module --check src/risk-targets.js
+
+      - name: Run isolated research and risk tests
         run: node --experimental-default-type=module --test tests/*.test.js
