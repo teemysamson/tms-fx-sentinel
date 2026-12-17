@@ -14,7 +14,9 @@ on:
       - "research/**"
     paths:
       - "src/research/**"
-      - "tests/research-*.test.js"
+      - "src/index.js"
+      - "src/risk-targets.js"
+      - "tests/*.test.js"
       - ".github/workflows/research-tests.yml"
 
 permissions:
