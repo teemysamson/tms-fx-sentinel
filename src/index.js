@@ -5,7 +5,7 @@ const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_12";
+const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_13";
 const TIMEFRAME_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000 };
 
 const CONFIG = {
@@ -1638,7 +1638,7 @@ async function backtestSymbol(env, symbol) {
     if (contextGaps > 0) diagnostics.dataGapWarnings++;
 
     // One shared strategy evaluation drives both the decision and its diagnostics.
-    const setup = evaluateSetup(h4History, h1History, m15History);
+    const setup = evaluateSetup(h4History, h1History, m15History, symbol);
     recordDiagnostics(diagnostics, setup, signalCloseTime);
     if (setup.side === "WAIT") {
       countSetupRejection(diagnostics, setup);
@@ -1682,11 +1682,11 @@ async function backtestSymbol(env, symbol) {
       }
       if (!tp1Hit && hitTP1) {
         tp1Hit = true;
-        realizedR += CONFIG.tp1CloseFraction * CONFIG.tp1RewardRisk;
+        realizedR += CONFIG.tp1CloseFraction * setup.tp1R;
       }
       if (tp1Hit && hitTP2) {
         outcome = "WIN";
-        realizedR += (1 - CONFIG.tp1CloseFraction) * CONFIG.rewardRisk;
+        realizedR += (1 - CONFIG.tp1CloseFraction) * setup.tp2R;
         exitIndex = j; exitPrice = tp2; break;
       }
     }
@@ -2170,7 +2170,8 @@ async function handleCommand(env, update) {
         `H1 sweep search: ${CONFIG.sweepLookbackH1} completed candles`,
         `H1 sweep freshness: Maximum ${CONFIG.maxSweepAgeH1} bars`,
         "M15 confirmation: Must follow completed H1 sweep",
-        `Risk/reward: 1:${CONFIG.rewardRisk}`,
+        `Risk: 20-${CONFIG.maxStopPips} pips | TP1 minimum: ${CONFIG.minTP1Pips} pips`,
+        "TP2: nearest confirmed H1 swing beyond TP1",
         "Completed candles only",
         "Backtest requires a fresh retest on the evaluated candle",
         "Historical trading costs: Not included",
