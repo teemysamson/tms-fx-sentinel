@@ -3,7 +3,7 @@ const TIMEFRAME_MS = { "1h": 3600000 };
 function candleTime(candle) {
   const value = candle?.time ?? candle?.openTime ?? candle?.timestamp;
   if (value == null || value === "") return 0;
-  if (typeof value === "number" || (typeof value === "string" && /^\\d+(\\.\\d+)?$/.test(String(value).trim()))) {
+  if (typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(String(value).trim()))) {
     const n = Number(value);
     return Number.isFinite(n) ? (n < 1e12 ? n * 1000 : n) : 0;
   }
@@ -40,7 +40,12 @@ export function pipSizeFor(symbol) {
   return symbol.includes("JPY") ? 0.01 : 0.0001;
 }
 
-function pipDistance(entry, target, pip) {\n  // Normalize harmless IEEE-754 noise to the displayed tenth of a pip.\n  return Math.round((Math.abs(target - entry) / pip) * 10) / 10;\n}\n\nexport function roundPrice(symbol, price) {
+function pipDistance(entry, target, pip) {
+  // Normalize harmless IEEE-754 noise to the displayed tenth of a pip.
+  return Math.round((Math.abs(target - entry) / pip) * 10) / 10;
+}
+
+export function roundPrice(symbol, price) {
   const digits = symbol === "XAUUSD" ? 2 : symbol.includes("JPY") ? 3 : 5;
   const factor = 10 ** digits;
   return Math.round((price + Number.EPSILON) * factor) / factor;
