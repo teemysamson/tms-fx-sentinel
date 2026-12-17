@@ -13,10 +13,10 @@ import {
   selectHybridCandidate
 } from "./strategy-lab.js";
 import { RESEARCH_TIMEFRAME_MS } from "./data-quality.js";
-import { evaluateFrozenSMC, FROZEN_SMC_VERSION } from "./smc-benchmark.js";
+import { evaluateFrozenSMC, evaluateAlignedSweepSMC, FROZEN_SMC_VERSION, ALIGNED_SMC_VERSION } from "./smc-benchmark.js";
 
 const M15 = RESEARCH_TIMEFRAME_MS["15m"];
-const SUPPORTED = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "HYBRID"];
+const SUPPORTED = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "SMC_ALIGNED_SWEEP_EXPERIMENT", "HYBRID"];
 
 function validateCosts(costs = {}) {
   const result = {
@@ -33,6 +33,7 @@ function validateCosts(costs = {}) {
 
 function evaluateCandidate(strategy, input, regime, parameters = {}) {
   if (strategy === "SMC_FROZEN_BENCHMARK") return evaluateFrozenSMC(input);
+  if (strategy === "SMC_ALIGNED_SWEEP_EXPERIMENT") return evaluateAlignedSweepSMC(input);
   if (strategy === "TREND_CONTINUATION") return evaluateTrendContinuation(input, regime);
   if (strategy === "BREAKOUT_RETEST") return evaluateBreakoutRetest(input);
   if (strategy === "MEAN_REVERSION") return evaluateMeanReversion(input, regime, parameters);
@@ -244,7 +245,7 @@ export function runResearchBacktest({
     return {
       symbol: dataset.symbol,
       strategy,
-      benchmarkVersion: strategy === "SMC_FROZEN_BENCHMARK" ? FROZEN_SMC_VERSION : null,
+      benchmarkVersion: strategy === "SMC_FROZEN_BENCHMARK" ? FROZEN_SMC_VERSION : strategy === "SMC_ALIGNED_SWEEP_EXPERIMENT" ? ALIGNED_SMC_VERSION : null,
       status: "INSUFFICIENT_HISTORY",
       fingerprint: dataset.fingerprint,
       trades: [],
@@ -340,7 +341,7 @@ export function runResearchBacktest({
       sameBarAmbiguity: "Stop-first.",
       targetR,
       strategyParameters,
-      strategyExitModel: strategy === "SMC_FROZEN_BENCHMARK"
+      strategyExitModel: ["SMC_FROZEN_BENCHMARK", "SMC_ALIGNED_SWEEP_EXPERIMENT"].includes(strategy)
         ? "Common research targetR; production staged TP1/TP2 exits are not modelled."
         : "Common research targetR.",
       costs: executionCosts,
@@ -353,7 +354,7 @@ export function runResearchBacktest({
 }
 
 export function compareResearchStrategies(options) {
-  const strategies = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "HYBRID"];
+  const strategies = ["TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "SMC_ALIGNED_SWEEP_EXPERIMENT", "HYBRID"];
   const results = strategies.map(strategy => runResearchBacktest({ ...options, strategy }));
   return {
     symbol: options.dataset.symbol,
