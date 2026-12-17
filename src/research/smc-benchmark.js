@@ -137,7 +137,7 @@ function getTrend(bars) {
   return "NEUTRAL";
 }
 
-function detectLiquiditySweep(bars, preferredDirection = null) {
+export function detectLiquiditySweep(bars, preferredDirection = null) {
   if (!Array.isArray(bars) || bars.length < 20) return null;
   const start = Math.max(10, bars.length - CONFIG.sweepLookbackH1);
   // Preserve V12's newest-qualifying-sweep policy exactly.
