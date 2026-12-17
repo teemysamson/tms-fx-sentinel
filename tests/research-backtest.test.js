@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createDatasetManifest, splitDatasetChronologically } from "../src/research/dataset-manifest.js";
 import { runResearchBacktest, compareResearchStrategies, summarizeRegimeBreakdown } from "../src/research/backtest.js";
-import { evaluateFrozenSMC, evaluateAlignedSweepSMC, FROZEN_SMC_VERSION, ALIGNED_SMC_VERSION } from "../src/research/smc-benchmark.js";
+import { evaluateFrozenSMC, evaluateAlignedSweepSMC, detectLiquiditySweep, FROZEN_SMC_VERSION, ALIGNED_SMC_VERSION } from "../src/research/smc-benchmark.js";
 
 const M15 = 15 * 60 * 1000;
 const H1 = 60 * 60 * 1000;
@@ -34,6 +34,26 @@ function datasetInput({ h4, h1, m15 } = {}) {
     }
   };
 }
+
+test("aligned-sweep policy skips a newer opposing sweep but frozen policy preserves it", () => {
+  const bars = Array.from({ length: 30 }, (_, index) => ({
+    time: start + index * H1,
+    open: 100,
+    high: 100.2,
+    low: 99.8,
+    close: 100
+  }));
+  bars[5] = { ...bars[5], low: 98 };
+  bars[10] = { ...bars[10], high: 102 };
+  bars[22] = { ...bars[22], open: 98, low: 97.8, close: 99 };
+  bars[27] = { ...bars[27], open: 102, high: 102.2, close: 101 };
+  const frozen = detectLiquiditySweep(bars);
+  const aligned = detectLiquiditySweep(bars, "BULLISH");
+  assert.equal(frozen.direction, "BEARISH");
+  assert.equal(frozen.index, 27);
+  assert.equal(aligned.direction, "BULLISH");
+  assert.equal(aligned.index, 22);
+});
 
 test("frozen SMC benchmark rejects insufficient fully closed history", () => {
   const result = evaluateFrozenSMC({
