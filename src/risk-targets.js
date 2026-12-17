@@ -40,7 +40,7 @@ export function pipSizeFor(symbol) {
   return symbol.includes("JPY") ? 0.01 : 0.0001;
 }
 
-export function roundPrice(symbol, price) {
+function pipDistance(entry, target, pip) {\n  // Normalize harmless IEEE-754 noise to the displayed tenth of a pip.\n  return Math.round((Math.abs(target - entry) / pip) * 10) / 10;\n}\n\nexport function roundPrice(symbol, price) {
   const digits = symbol === "XAUUSD" ? 2 : symbol.includes("JPY") ? 3 : 5;
   const factor = 10 ** digits;
   return Math.round((price + Number.EPSILON) * factor) / factor;
@@ -86,13 +86,13 @@ export function buildRiskTargets(symbol, side, entry, structuralStop, volatility
     return { ok: false, reason: "No confirmed H1 swing target exists beyond TP1; setup rejected." };
   }
   const tp2 = roundPrice(symbol, rawTarget);
-  const tp2Pips = Math.abs(tp2 - entry) / pip;
+  const tp2Pips = pipDistance(entry, tp2, pip);
   if ((side === "BUY" && tp2 <= tp1) || (side === "SELL" && tp2 >= tp1)) {
     return { ok: false, reason: "Rounded H1 target is not beyond TP1; setup rejected." };
   }
   return {
-    ok: true, stop, risk: actualRisk, stopPips: actualRisk / pip,
-    tp1, tp1Pips: Math.abs(tp1 - entry) / pip,
+    ok: true, stop, risk: actualRisk, stopPips: Math.round((actualRisk / pip) * 10) / 10,
+    tp1, tp1Pips: pipDistance(entry, tp1, pip),
     tp2, tp2Pips,
     tp1R: Math.abs(tp1 - entry) / actualRisk,
     tp2R: Math.abs(tp2 - entry) / actualRisk
