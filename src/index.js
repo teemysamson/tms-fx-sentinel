@@ -1,11 +1,12 @@
 import { handleHeadwayIngest } from "./headway.js";
+import { buildRiskTargets } from "./risk-targets.js";
 
 const SYMBOLS = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD"];
 const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
 const API = "https://biquote.io/api";
 const TELEGRAM = "https://api.telegram.org";
 const ZONE = "Africa/Lagos";
-const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_12";
+const STRATEGY_VERSION = "TMS_V1_COMPREHENSIVE_13";
 const TIMEFRAME_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000 };
 
 const CONFIG = {
@@ -18,8 +19,10 @@ const CONFIG = {
   fvgSearchBars: 30,
   maxRiskAtr: 5,
   stopAtrBuffer: 0.15,
+  minStopPips: 20,
+  maxStopPips: 50,
+  minTP1Pips: 50,
   tp1RewardRisk: 1.5,
-  rewardRisk: 3,
   tp1CloseFraction: 0.5,
   notificationLockSeconds: 240,
   updateDedupSeconds: 86400,
@@ -1276,7 +1279,7 @@ function findFVGRetest(bars, side, sweep) {
 // SHARED STRATEGY ENGINE
 // --------------------------------------------------
 
-function evaluateSetup(h4, h1, m15) {
+function evaluateSetup(h4, h1, m15, symbol = "EURUSD") {
   const base = {
     side: "WAIT", trend: "UNKNOWN",
     structure: { direction: "UNKNOWN", reason: "Not evaluated" },
@@ -1316,25 +1319,22 @@ function evaluateSetup(h4, h1, m15) {
   const stop = side === "BUY"
     ? Math.min(recentLow, sweep.extreme, sequence.low) - volatility * CONFIG.stopAtrBuffer
     : Math.max(recentHigh, sweep.extreme, sequence.high) + volatility * CONFIG.stopAtrBuffer;
-  const risk = Math.abs(entry - stop);
-  if (!Number.isFinite(risk) || risk <= 0 || risk > volatility * CONFIG.maxRiskAtr) {
-    return { ...current, displacement: true, fvg: sequence, stage: "RISK", reason: "Risk validation failed." };
+  const riskPlan = buildRiskTargets(symbol, side, entry, stop, volatility, h1, CONFIG);
+  if (!riskPlan.ok) {
+    return { ...current, displacement: true, fvg: sequence, stage: "RISK", reason: riskPlan.reason };
   }
-  const tp1 = side === "BUY"
-    ? entry + risk * CONFIG.tp1RewardRisk
-    : entry - risk * CONFIG.tp1RewardRisk;
-  const tp2 = side === "BUY"
-    ? entry + risk * CONFIG.rewardRisk
-    : entry - risk * CONFIG.rewardRisk;
   return {
     side, trend, structure, sweep, displacement: true,
-    fvg: sequence, entry, stop, tp1, tp2, target: tp2, risk, volatility,
-    signalTime: candleTime(signalCandle),
-    stage: "CONFIRMED", reason: "All strategy conditions passed."
+    fvg: sequence, entry, stop: riskPlan.stop, tp1: riskPlan.tp1,
+    tp2: riskPlan.tp2, target: riskPlan.tp2, risk: riskPlan.risk,
+    stopPips: riskPlan.stopPips, tp1Pips: riskPlan.tp1Pips,
+    tp2Pips: riskPlan.tp2Pips, tp1R: riskPlan.tp1R, tp2R: riskPlan.tp2R,
+    volatility, signalTime: candleTime(signalCandle),
+    stage: "CONFIRMED", reason: "All strategy conditions and pip-risk/target checks passed."
   };
 }
 
-function createSetup(h4, h1, m15) { return evaluateSetup(h4, h1, m15); }
+function createSetup(h4, h1, m15, symbol) { return evaluateSetup(h4, h1, m15, symbol); }
 
 // Early directional watch: never present this as an entry.
 function getOpportunity(setup) {
@@ -1376,7 +1376,7 @@ async function analyzeMarketReport(symbol) {
     if (!quoteIsValid(quote)) {
       return { message: `⚠️ ${symbol}: Current quote is invalid or stale. Analysis withheld.`, chart: null };
     }
-    const setup = createSetup(h4, h1, m15);
+    const setup = createSetup(h4, h1, m15, symbol);
     const opportunity = getOpportunity(setup);
     const d = digitsFor(symbol);
     if (opportunity.status === "NO_BIAS") return {
@@ -1416,10 +1416,11 @@ async function analyzeMarketReport(symbol) {
         `FVG confirmation: ${formatTime(setup.fvg.createdTime)}`,
         `FVG zone: ${num(setup.fvg.low, d)} - ${num(setup.fvg.high, d)}`,
         `Retest time: ${formatTime(setup.fvg.retestTime)}`,
-        `Entry: ${num(setup.entry, d)}`, `Stop loss: ${num(setup.stop, d)}`,
-        `Take profit 1 (50%): ${num(setup.tp1, d)} (1:${CONFIG.tp1RewardRisk})`,
-        `Take profit 2 (remaining 50%): ${num(setup.tp2, d)} (1:${CONFIG.rewardRisk})`,
-        "Risk: 1R | TP1: 1.5R | TP2: 3R", "",
+        `Entry: ${num(setup.entry, d)}`,
+        `Stop loss: ${num(setup.stop, d)} (${setup.stopPips.toFixed(1)} pips)`,
+        `Take profit 1 (50%): ${num(setup.tp1, d)} (${setup.tp1Pips.toFixed(1)} pips; ${setup.tp1R.toFixed(2)}R)`,
+        `Take profit 2 (remaining 50%): ${num(setup.tp2, d)} (${setup.tp2Pips.toFixed(1)} pips; ${setup.tp2R.toFixed(2)}R)`,
+        `Risk rule: SL 20-${CONFIG.maxStopPips} pips | TP1 minimum ${CONFIG.minTP1Pips} pips | TP2 nearest confirmed H1 swing beyond TP1`, "",
         "M15 chart: attached above when chart rendering is available.",
         "Signal is based on completed candles. Check spread and execution before any trade.",
         "Experimental research only. No orders are placed."
@@ -1593,7 +1594,7 @@ async function backtestSymbol(env, symbol) {
     if (contextGaps > 0) diagnostics.dataGapWarnings++;
 
     // One shared strategy evaluation drives both the decision and its diagnostics.
-    const setup = evaluateSetup(h4History, h1History, m15History);
+    const setup = evaluateSetup(h4History, h1History, m15History, symbol);
     recordDiagnostics(diagnostics, setup, signalCloseTime);
     if (setup.side === "WAIT") {
       countSetupRejection(diagnostics, setup);
@@ -1637,11 +1638,11 @@ async function backtestSymbol(env, symbol) {
       }
       if (!tp1Hit && hitTP1) {
         tp1Hit = true;
-        realizedR += CONFIG.tp1CloseFraction * CONFIG.tp1RewardRisk;
+        realizedR += CONFIG.tp1CloseFraction * setup.tp1R;
       }
       if (tp1Hit && hitTP2) {
         outcome = "WIN";
-        realizedR += (1 - CONFIG.tp1CloseFraction) * CONFIG.rewardRisk;
+        realizedR += (1 - CONFIG.tp1CloseFraction) * setup.tp2R;
         exitIndex = j; exitPrice = tp2; break;
       }
     }
@@ -2125,7 +2126,8 @@ async function handleCommand(env, update) {
         `H1 sweep search: ${CONFIG.sweepLookbackH1} completed candles`,
         `H1 sweep freshness: Maximum ${CONFIG.maxSweepAgeH1} bars`,
         "M15 confirmation: Must follow completed H1 sweep",
-        `Risk/reward: 1:${CONFIG.rewardRisk}`,
+        `Risk: 20-${CONFIG.maxStopPips} pips | TP1 minimum: ${CONFIG.minTP1Pips} pips`,
+        "TP2: nearest confirmed H1 swing beyond TP1",
         "Completed candles only",
         "Backtest requires a fresh retest on the evaluated candle",
         "Historical trading costs: Not included",
