@@ -1369,24 +1369,32 @@ async function analyzeMarketReport(symbol) {
     const setup = createSetup(h4, h1, m15);
     const opportunity = getOpportunity(setup);
     const d = digitsFor(symbol);
-    if (opportunity.status === "NO_BIAS") return { chart: null, message: [
-      `📊 TMS FX SENTINEL — ${symbol}`, `Engine: ${STRATEGY_VERSION}`,
-      `H4 trend: ${setup.trend}`, `H1 structure: ${setup.structure?.direction || "UNKNOWN"}`,
-      `H1 structure type: ${setup.structure?.type || "Not confirmed"}`, `M15 stage: ${setup.stage}`,
-      "", "⏸️ NO TRADE BIAS", opportunity.reason,
-      "Next: wait for H4 trend and H1 structure to align."
-    ].join("\n") };
-    if (opportunity.status === "WATCH") return { chart: null, message: [
-      `📊 TMS FX SENTINEL — ${symbol}`, `🟡 ${opportunity.side} OPPORTUNITY — WATCH`,
-      `Engine: ${STRATEGY_VERSION}`, `Reference price: ${num(quote.mid, d)}`,
-      `H4 trend: ${setup.trend}`,
-      `H1 structure: ${setup.structure.direction} (${setup.structure.type || "confirmed"})`,
-      `H1 liquidity sweep: ${setup.sweep?.direction || "Not detected"}`,
-      `Sweep age: ${setup.sweep ? setup.sweep.ageBars + " H1 bars" : "N/A"}`,
-      `M15 stage: ${setup.stage}`, `Next confirmation: ${opportunity.reason}`,
-      "", "NO ENTRY YET — do not open a trade from this watch alert.",
-      "An entry, SL and TP will be issued only after the complete trigger confirms."
-    ].join("\n") };
+    if (opportunity.status === "NO_BIAS") return {
+      chart: { symbol, candles: m15, setup: { ...setup, side: "WAIT" } },
+      message: [
+        `📊 TMS FX SENTINEL — ${symbol}`, `Engine: ${STRATEGY_VERSION}`,
+        `H4 trend: ${setup.trend}`, `H1 structure: ${setup.structure?.direction || "UNKNOWN"}`,
+        `H1 structure type: ${setup.structure?.type || "Not confirmed"}`, `M15 stage: ${setup.stage}`,
+        "", "⏸️ NO TRADE BIAS", opportunity.reason,
+        "Next: wait for H4 trend and H1 structure to align.",
+        "A context chart is attached for visual monitoring; it is not an entry signal."
+      ].join("\n")
+    };
+    if (opportunity.status === "WATCH") return {
+      chart: { symbol, candles: m15, setup: { ...setup, side: opportunity.side } },
+      message: [
+        `📊 TMS FX SENTINEL — ${symbol}`, `🟡 ${opportunity.side} OPPORTUNITY — WATCH`,
+        `Engine: ${STRATEGY_VERSION}`, `Reference price: ${num(quote.mid, d)}`,
+        `H4 trend: ${setup.trend}`,
+        `H1 structure: ${setup.structure?.direction || "UNKNOWN"} (${setup.structure?.type || "not confirmed"})`,
+        `H1 liquidity sweep: ${setup.sweep?.direction || "Not detected"}`,
+        `Sweep age: ${setup.sweep ? setup.sweep.ageBars + " H1 bars" : "N/A"}`,
+        `M15 stage: ${setup.stage}`, `Next confirmation: ${opportunity.reason}`,
+        "", "NO ENTRY YET — do not open a trade from this watch alert.",
+        "An entry, SL and TP will be issued only after the complete trigger confirms.",
+        "A context chart is attached for visual monitoring; it is not an entry signal."
+      ].join("\n")
+    };
     return {
       message: [
         `📊 TMS FX SENTINEL — ${symbol}`, `🚨 CONFIRMED ${setup.side} SETUP`,
