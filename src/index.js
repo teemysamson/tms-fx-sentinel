@@ -326,6 +326,7 @@ async function renderSmartMoneyChart(symbol, candles, setup) {
 }
 
 async function sendAnalysisReport(env, chatId, report) {
+  let message = report.message;
   if (report.chart) {
     try {
       const bytes = await renderSmartMoneyChart(
@@ -333,13 +334,22 @@ async function sendAnalysisReport(env, chatId, report) {
       );
       await sendPhoto(
         env.TELEGRAM_BOT_TOKEN, chatId, bytes,
-        `TMS SMART MONEY CHART • ${report.chart.symbol} • ${report.chart.setup.side}`
+        `TMS M15 MARKET CHART • ${report.chart.symbol} • ${report.chart.setup.side || "WAIT"}`
       );
     } catch (error) {
       console.error("Smart money chart delivery failed:", errorText(error));
+      message += "\n\n⚠️ Chart image could not be generated or delivered. The text analysis is still valid as a status report; no trade should be inferred.";
     }
   }
-  return replyLong(env, chatId, report.message);
+  return replyLong(env, chatId, message);
+}
+
+async function sendFullMarketScan(env, chatId) {
+  const reports = await Promise.all(SYMBOLS.map(symbol => analyzeMarketReport(symbol)));
+  for (const report of reports) await sendAnalysisReport(env, chatId, report);
+  return reply(env, chatId,
+    "📡 FULL MARKET SCAN COMPLETE\n\nEach instrument was sent as a separate analysis. Any attached chart is visual context only. WATCH and NO BIAS are not entry signals; only a confirmed setup contains entry, SL and TP."
+  );
 }
 
 // --------------------------------------------------
@@ -1369,24 +1379,32 @@ async function analyzeMarketReport(symbol) {
     const setup = createSetup(h4, h1, m15);
     const opportunity = getOpportunity(setup);
     const d = digitsFor(symbol);
-    if (opportunity.status === "NO_BIAS") return { chart: null, message: [
-      `📊 TMS FX SENTINEL — ${symbol}`, `Engine: ${STRATEGY_VERSION}`,
-      `H4 trend: ${setup.trend}`, `H1 structure: ${setup.structure?.direction || "UNKNOWN"}`,
-      `H1 structure type: ${setup.structure?.type || "Not confirmed"}`, `M15 stage: ${setup.stage}`,
-      "", "⏸️ NO TRADE BIAS", opportunity.reason,
-      "Next: wait for H4 trend and H1 structure to align."
-    ].join("\n") };
-    if (opportunity.status === "WATCH") return { chart: null, message: [
-      `📊 TMS FX SENTINEL — ${symbol}`, `🟡 ${opportunity.side} OPPORTUNITY — WATCH`,
-      `Engine: ${STRATEGY_VERSION}`, `Reference price: ${num(quote.mid, d)}`,
-      `H4 trend: ${setup.trend}`,
-      `H1 structure: ${setup.structure.direction} (${setup.structure.type || "confirmed"})`,
-      `H1 liquidity sweep: ${setup.sweep?.direction || "Not detected"}`,
-      `Sweep age: ${setup.sweep ? setup.sweep.ageBars + " H1 bars" : "N/A"}`,
-      `M15 stage: ${setup.stage}`, `Next confirmation: ${opportunity.reason}`,
-      "", "NO ENTRY YET — do not open a trade from this watch alert.",
-      "An entry, SL and TP will be issued only after the complete trigger confirms."
-    ].join("\n") };
+    if (opportunity.status === "NO_BIAS") return {
+      chart: { symbol, candles: m15, setup: { ...setup, side: "WAIT" } },
+      message: [
+        `📊 TMS FX SENTINEL — ${symbol}`, `Engine: ${STRATEGY_VERSION}`,
+        `H4 trend: ${setup.trend}`, `H1 structure: ${setup.structure?.direction || "UNKNOWN"}`,
+        `H1 structure type: ${setup.structure?.type || "Not confirmed"}`, `M15 stage: ${setup.stage}`,
+        "", "⏸️ NO TRADE BIAS", opportunity.reason,
+        "Next: wait for H4 trend and H1 structure to align.",
+        "A context chart is attached for visual monitoring; it is not an entry signal."
+      ].join("\n")
+    };
+    if (opportunity.status === "WATCH") return {
+      chart: { symbol, candles: m15, setup: { ...setup, side: opportunity.side } },
+      message: [
+        `📊 TMS FX SENTINEL — ${symbol}`, `🟡 ${opportunity.side} OPPORTUNITY — WATCH`,
+        `Engine: ${STRATEGY_VERSION}`, `Reference price: ${num(quote.mid, d)}`,
+        `H4 trend: ${setup.trend}`,
+        `H1 structure: ${setup.structure?.direction || "UNKNOWN"} (${setup.structure?.type || "not confirmed"})`,
+        `H1 liquidity sweep: ${setup.sweep?.direction || "Not detected"}`,
+        `Sweep age: ${setup.sweep ? setup.sweep.ageBars + " H1 bars" : "N/A"}`,
+        `M15 stage: ${setup.stage}`, `Next confirmation: ${opportunity.reason}`,
+        "", "NO ENTRY YET — do not open a trade from this watch alert.",
+        "An entry, SL and TP will be issued only after the complete trigger confirms.",
+        "A context chart is attached for visual monitoring; it is not an entry signal."
+      ].join("\n")
+    };
     return {
       message: [
         `📊 TMS FX SENTINEL — ${symbol}`, `🚨 CONFIRMED ${setup.side} SETUP`,
@@ -1402,7 +1420,7 @@ async function analyzeMarketReport(symbol) {
         `Take profit 1 (50%): ${num(setup.tp1, d)} (1:${CONFIG.tp1RewardRisk})`,
         `Take profit 2 (remaining 50%): ${num(setup.tp2, d)} (1:${CONFIG.rewardRisk})`,
         "Risk: 1R | TP1: 1.5R | TP2: 3R", "",
-        "Smart Money chart: attached when chart rendering is available.",
+        "M15 chart: attached above when chart rendering is available.",
         "Signal is based on completed candles. Check spread and execution before any trade.",
         "Experimental research only. No orders are placed."
       ].join("\n"),
@@ -2032,7 +2050,7 @@ async function handleCommand(env, update) {
       const report = await analyzeMarketReport(argument || "XAUUSD");
       return sendAnalysisReport(env, chatId, report);
     }
-    if (command === "/scan") return replyLong(env, chatId, await scanAllMarkets());
+    if (command === "/scan") return sendFullMarketScan(env, chatId);
     if (command === "/backtest" && argument === "STATUS") {
       const jobId = await getKV(env, `backtest-latest:${chatId}`);
       if (!jobId) return reply(env, chatId, "No recent backtest job found for this chat.");
