@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createDatasetManifest, splitDatasetChronologically } from "../src/research/dataset-manifest.js";
 import { runResearchBacktest, compareResearchStrategies, summarizeRegimeBreakdown } from "../src/research/backtest.js";
-import { evaluateFrozenSMC, FROZEN_SMC_VERSION } from "../src/research/smc-benchmark.js";
+import { evaluateFrozenSMC, evaluateAlignedSweepSMC, FROZEN_SMC_VERSION, ALIGNED_SMC_VERSION } from "../src/research/smc-benchmark.js";
 
 const M15 = 15 * 60 * 1000;
 const H1 = 60 * 60 * 1000;
@@ -45,6 +45,12 @@ test("frozen SMC benchmark rejects insufficient fully closed history", () => {
   assert.equal(result.status, "REJECTED");
   assert.equal(result.stage, "HISTORY");
   assert.equal(result.benchmarkVersion, FROZEN_SMC_VERSION);
+  const alternative = evaluateAlignedSweepSMC({
+    decisionTimeMs: start + 500 * H4,
+    h4: makeBars(109, H4), h1: makeBars(100, H1), m15: makeBars(200, M15)
+  });
+  assert.equal(alternative.status, "REJECTED");
+  assert.equal(alternative.benchmarkVersion, ALIGNED_SMC_VERSION);
 });
 
 test("frozen SMC benchmark ignores candles that have not closed at decision time", () => {
@@ -56,6 +62,7 @@ test("frozen SMC benchmark ignores candles that have not closed at decision time
     m15: makeBars(2000, M15, i => 1.1 + i * 0.000005)
   };
   const baseline = evaluateFrozenSMC(input);
+  const alignedBaseline = evaluateAlignedSweepSMC(input);
   const withFuture = evaluateFrozenSMC({
     ...input,
     h4: [...input.h4, { time: decisionTimeMs, open: 1.2, high: 1.21, low: 1.19, close: 1.205 }],
@@ -63,6 +70,13 @@ test("frozen SMC benchmark ignores candles that have not closed at decision time
     m15: [...input.m15, { time: decisionTimeMs, open: 1.2, high: 1.21, low: 1.19, close: 1.205 }]
   });
   assert.deepEqual(withFuture, baseline);
+  const alignedWithFuture = evaluateAlignedSweepSMC({
+    ...input,
+    h4: [...input.h4, { time: decisionTimeMs, open: 1.2, high: 1.21, low: 1.19, close: 1.205 }],
+    h1: [...input.h1, { time: decisionTimeMs, open: 1.2, high: 1.21, low: 1.19, close: 1.205 }],
+    m15: [...input.m15, { time: decisionTimeMs, open: 1.2, high: 1.21, low: 1.19, close: 1.205 }]
+  });
+  assert.deepEqual(alignedWithFuture, alignedBaseline);
 });
 
 test("regime breakdown reports closed performance and unresolved/rejected counts separately", () => {
@@ -171,10 +185,10 @@ test("backtest result is tied to the dataset fingerprint and reports costs", asy
 test("comparison runs all specialists and hybrid against the same dataset fingerprint", async () => {
   const dataset = await createDatasetManifest(datasetInput());
   const result = compareResearchStrategies({ dataset });
-  assert.equal(result.results.length, 5);
+  assert.equal(result.results.length, 6);
   assert.ok(result.results.every(item => item.fingerprint === dataset.fingerprint));
   assert.deepEqual(result.comparison.map(item => item.strategy), [
-    "TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "HYBRID"
+    "TREND_CONTINUATION", "BREAKOUT_RETEST", "MEAN_REVERSION", "SMC_FROZEN_BENCHMARK", "SMC_ALIGNED_SWEEP_EXPERIMENT", "HYBRID"
   ]);
 });
 
