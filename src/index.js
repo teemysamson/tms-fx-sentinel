@@ -1,5 +1,5 @@
 import { handleHeadwayIngest } from "./headway.js";
-import { buildRiskTargets, pipSizeFor, roundPrice } from "./risk-targets.js";
+import { buildRiskTargets } from "./risk-targets.js";
 
 const SYMBOLS = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD"];
 const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
