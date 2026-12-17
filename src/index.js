@@ -1,4 +1,5 @@
 import { handleHeadwayIngest } from "./headway.js";
+import { buildRiskTargets, pipSizeFor, roundPrice } from "./risk-targets.js";
 
 const SYMBOLS = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD"];
 const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
@@ -84,51 +85,6 @@ function num(value, digits = 5) {
 
 function digitsFor(symbol) {
   return symbol === "XAUUSD" ? 2 : symbol.includes("JPY") ? 3 : 5;
-}
-
-function pipSizeFor(symbol) {
-  if (symbol === "XAUUSD") return 0.10;
-  return symbol.includes("JPY") ? 0.01 : 0.0001;
-}
-
-function roundPrice(symbol, price) {
-  const factor = 10 ** digitsFor(symbol);
-  return Math.round((price + Number.EPSILON) * factor) / factor;
-}
-
-function buildRiskTargets(symbol, side, entry, structuralStop, volatility, h1) {
-  const pip = pipSizeFor(symbol);
-  const structuralRisk = Math.abs(entry - structuralStop);
-  const minRisk = CONFIG.minStopPips * pip;
-  const maxRisk = CONFIG.maxStopPips * pip;
-  if (!Number.isFinite(structuralRisk) || structuralRisk <= 0 || structuralRisk > maxRisk) {
-    return { ok: false, reason: "Structural stop exceeds the 50-pip maximum or is invalid." };
-  }
-  const risk = Math.max(structuralRisk, minRisk);
-  const stop = roundPrice(symbol, side === "BUY" ? entry - risk : entry + risk);
-  const actualRisk = Math.abs(entry - stop);
-  if (actualRisk < minRisk - pip * 0.001 || actualRisk > maxRisk + pip * 0.001) {
-    return { ok: false, reason: "Rounded stop falls outside the permitted pip range." };
-  }
-  if (!Number.isFinite(volatility) || actualRisk > volatility * CONFIG.maxRiskAtr) {
-    return { ok: false, reason: "Required stop exceeds the volatility risk ceiling." };
-  }
-  const tp1Distance = Math.max(CONFIG.minTP1Pips * pip, actualRisk * CONFIG.tp1RewardRisk);
-  const tp1 = roundPrice(symbol, side === "BUY" ? entry + tp1Distance : entry - tp1Distance);
-  const swings = findSwings(h1, 2, "1h");
-  const targets = side === "BUY"
-    ? swings.highs.map(item => item.price).filter(price => price > tp1)
-    : swings.lows.map(item => item.price).filter(price => price < tp1);
-  const target = targets.length ? (side === "BUY" ? Math.min(...targets) : Math.max(...targets)) : null;
-  if (!Number.isFinite(target)) {
-    return { ok: false, reason: "No confirmed H1 swing target exists beyond TP1; setup rejected." };
-  }
-  return {
-    ok: true, stop, risk: actualRisk, stopPips: actualRisk / pip,
-    tp1, tp1Pips: Math.abs(tp1 - entry) / pip,
-    tp2: roundPrice(symbol, target), tp2Pips: Math.abs(target - entry) / pip,
-    tp1R: Math.abs(tp1 - entry) / actualRisk, tp2R: Math.abs(target - entry) / actualRisk
-  };
 }
 
 function uniqueList(list, max = 300) {
@@ -1363,7 +1319,7 @@ function evaluateSetup(h4, h1, m15, symbol = "EURUSD") {
   const stop = side === "BUY"
     ? Math.min(recentLow, sweep.extreme, sequence.low) - volatility * CONFIG.stopAtrBuffer
     : Math.max(recentHigh, sweep.extreme, sequence.high) + volatility * CONFIG.stopAtrBuffer;
-  const riskPlan = buildRiskTargets(symbol, side, entry, stop, volatility, h1);
+  const riskPlan = buildRiskTargets(symbol, side, entry, stop, volatility, h1, CONFIG);
   if (!riskPlan.ok) {
     return { ...current, displacement: true, fvg: sequence, stage: "RISK", reason: riskPlan.reason };
   }
