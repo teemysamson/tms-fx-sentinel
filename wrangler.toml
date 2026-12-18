@@ -25,6 +25,11 @@ crons = ["*/5 * * * *"]
 [observability]
 enabled = true
 
+# Explicitly override the legacy 50 ms CPU cap retained on this Worker.
+# 30 seconds is the Standard plan default; this is not the 5-minute maximum.
+[limits]
+cpu_ms = 30000
+
 # Isolated KV storage for Cloudflare preview builds; never shares production data.
 [[previews.kv_namespaces]]
 binding = "ALERTS"
