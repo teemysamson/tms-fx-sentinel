@@ -904,8 +904,8 @@ function mergeCandleArrays(existing, incoming) {
 }
 
 // Capture completed candles into daily KV partitions. One key per timeframe/day
-// stores all eight symbols, keeping KV writes bounded and avoiding concurrent
-// per-symbol writes to the same key.
+// stores selected symbol batches, keeping each scheduled invocation within its
+// subrequest budget and avoiding concurrent per-symbol writes to the same key.
 async function captureCandleHistory(env, symbols = SYMBOLS) {
   if (!hasKV(env)) return { captured: 0, failures: 0 };
   const requests = symbols.flatMap(symbol =>
@@ -2114,7 +2114,7 @@ async function handleCommand(env, update) {
         "Monitoring: XAUUSD and seven major FX pairs",
         "Early WATCH alerts: ON",
         "Confirmed BUY/SELL alerts with entry, SL and TP: ON",
-        "Scan interval: 5 minutes (completed candles only)",
+        "Each pair is checked on a rotating schedule (about every 20 minutes)",
         "Use /stopsignals to disable."
       ].join("\n"));
     }
@@ -2135,7 +2135,7 @@ async function handleCommand(env, update) {
         `Automatic notifications: ${user?.notifications ? "ON 🟢" : "OFF 🔴"}`,
         "News/calendar checks: Every 5 minutes",
         `Technical BUY/SELL alerts: ${user?.technicalSignals ? "ON 🟢" : "OFF 🔴"}`,
-        "Signal scan interval: Every 5 minutes"
+        "Signal scan interval: Rotating batches (about every 20 minutes per pair)"
       ].join("\n"));
     }
     if (command === "/signals") {
