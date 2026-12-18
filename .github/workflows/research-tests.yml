@@ -9,6 +9,8 @@ on:
       - "wrangler.toml"
       - "tests/*.test.js"
       - ".github/workflows/research-tests.yml"
+      - ".github/workflows/deploy-production.yml"
+      - "docs/PRODUCTION_DEPLOYMENT_SECURITY.md"
   push:
     branches:
       - main
