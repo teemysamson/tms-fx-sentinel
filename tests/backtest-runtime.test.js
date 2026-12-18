@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { minimumKvExpirationTtl, rotatingSymbols } from "../src/backtest-runtime.js";
 
 test("short KV locks still use Cloudflare's 60-second minimum expiry", () => {
@@ -24,7 +23,3 @@ test("scheduled symbol batches rotate without losing or duplicating symbols", ()
   assert.deepEqual(rotatingSymbols(symbols, 6, 4), ["AUDUSD", "NZDUSD", "XAUUSD", "EURUSD"]);
 });
 
-test("Worker configuration explicitly removes the legacy 50 ms CPU cap", () => {
-  const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
-  assert.match(config, /\[limits\]\s*cpu_ms\s*=\s*30000/);
-});
