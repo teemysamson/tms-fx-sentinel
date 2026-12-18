@@ -6,6 +6,7 @@ on:
       - "src/research/**"
       - "src/index.js"
       - "src/risk-targets.js"
+      - "wrangler.toml"
       - "tests/*.test.js"
       - ".github/workflows/research-tests.yml"
   push:
@@ -16,6 +17,7 @@ on:
       - "src/research/**"
       - "src/index.js"
       - "src/risk-targets.js"
+      - "wrangler.toml"
       - "tests/*.test.js"
       - ".github/workflows/research-tests.yml"
 
