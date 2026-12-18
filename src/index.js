@@ -1,5 +1,6 @@
 import { handleHeadwayIngest } from "./headway.js";
 import { buildRiskTargets } from "./risk-targets.js";
+import { minimumKvExpirationTtl, rotatingSymbols } from "./backtest-runtime.js";
 
 const SYMBOLS = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD"];
 const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
@@ -501,7 +502,7 @@ async function acquireBestEffortLock(env, name, ttlSeconds) {
     if (Number.isFinite(expires) && expires > Date.now()) return false;
   }
   await putKV(env, key, String(Date.now() + ttlSeconds * 1000), {
-    expirationTtl: ttlSeconds + 30
+    expirationTtl: minimumKvExpirationTtl(ttlSeconds)
   });
   return true;
 }
@@ -683,10 +684,10 @@ async function notifyUser(env, chatId, message) {
   }
 }
 
-async function runTechnicalSignalAlerts(env, subscribers) {
+async function runTechnicalSignalAlerts(env, subscribers, symbols = SYMBOLS) {
   const targets = subscribers.filter(x => x.user?.technicalSignals === true);
   if (!targets.length) return;
-  for (const symbol of SYMBOLS) {
+  for (const symbol of symbols) {
     let report;
     try { report = await analyzeMarketReport(symbol); }
     catch (error) {
@@ -771,11 +772,18 @@ async function runScheduled(env) {
     return;
   }
   try {
-    try { await captureCandleHistory(env); }
+    // The default Worker subrequest budget is shared by archive, market scans,
+    // news/calendar and Telegram delivery. Rotate bounded batches so one cron
+    // invocation cannot try to fetch all 8x3 archive candles plus 8x4 scans.
+    const rotation = Number(await getKV(env, "scheduled-rotation:v1") || 0);
+    const archiveSymbols = rotatingSymbols(SYMBOLS, rotation, 4);
+    const signalSymbols = rotatingSymbols(SYMBOLS, rotation, 2);
+    await putKV(env, "scheduled-rotation:v1", String((rotation + 2) % SYMBOLS.length));
+    try { await captureCandleHistory(env, archiveSymbols); }
     catch (error) { console.error("Candle archive cycle failed:", errorText(error)); }
     const subscribers = await listSubscribers(env);
     if (!subscribers.length) return;
-    try { await runTechnicalSignalAlerts(env, subscribers); }
+    try { await runTechnicalSignalAlerts(env, subscribers, signalSymbols); }
     catch (error) { console.error("Technical alert cycle failed:", errorText(error)); }
     const newsSubscribers = subscribers.filter(x => x.user?.notifications === true);
     if (!newsSubscribers.length) return;
@@ -896,11 +904,11 @@ function mergeCandleArrays(existing, incoming) {
 }
 
 // Capture completed candles into daily KV partitions. One key per timeframe/day
-// stores all eight symbols, keeping KV writes bounded and avoiding concurrent
-// per-symbol writes to the same key.
-async function captureCandleHistory(env) {
+// stores selected symbol batches, keeping each scheduled invocation within its
+// subrequest budget and avoiding concurrent per-symbol writes to the same key.
+async function captureCandleHistory(env, symbols = SYMBOLS) {
   if (!hasKV(env)) return { captured: 0, failures: 0 };
-  const requests = SYMBOLS.flatMap(symbol =>
+  const requests = symbols.flatMap(symbol =>
     ["4h", "1h", "15m"].map(interval => ({ symbol, interval }))
   );
   const fetched = await Promise.allSettled(
@@ -1279,7 +1287,7 @@ function findFVGRetest(bars, side, sweep) {
 // SHARED STRATEGY ENGINE
 // --------------------------------------------------
 
-function evaluateSetup(h4, h1, m15, symbol = "EURUSD") {
+function evaluateSetup(h4, h1, m15, symbol = "EURUSD", cachedContext = null) {
   const base = {
     side: "WAIT", trend: "UNKNOWN",
     structure: { direction: "UNKNOWN", reason: "Not evaluated" },
@@ -1290,9 +1298,9 @@ function evaluateSetup(h4, h1, m15, symbol = "EURUSD") {
       m15.length < CONFIG.minimumM15) {
     return { ...base, reason: "Insufficient completed candle history." };
   }
-  const trend = getTrend(h4);
-  const structure = getStructure(h1);
-  const sweep = detectLiquiditySweep(h1);
+  const trend = cachedContext?.trend ?? getTrend(h4);
+  const structure = cachedContext?.structure ?? getStructure(h1);
+  const sweep = cachedContext?.sweep ?? detectLiquiditySweep(h1);
   const volatility = atr(m15, 14);
   const current = { ...base, trend, structure, sweep, volatility };
   if (!volatility || volatility <= 0) {
@@ -1562,6 +1570,8 @@ async function backtestSymbol(env, symbol) {
   let wins = 0, losses = 0, unresolved = 0, unresolvedGap = 0, unresolvedEnd = 0, skipped = 0;
   let netR = 0, grossWinR = 0, grossLossR = 0, partialRealizedR = 0, unresolvedPartialTrades = 0, equity = 0, peak = 0, maxDrawdown = 0;
   let lastExitIndex = -1;
+  let cachedContextKey = "";
+  let cachedContext = null;
   const trades = [];
 
   for (let i = 40; i < m15.length - 1; i++) {
@@ -1593,8 +1603,20 @@ async function backtestSymbol(env, symbol) {
       countDataGaps(m15History, "15m", recentM15Start);
     if (contextGaps > 0) diagnostics.dataGapWarnings++;
 
+    // H4/H1 context changes less frequently than M15. Reuse it for all M15
+    // candles sharing the same latest completed H4 and H1 bars; strategy rules
+    // and candle-close boundaries remain unchanged.
+    const contextKey = `${h4History.length}:${candleTime(h4History.at(-1))}|${h1History.length}:${candleTime(h1History.at(-1))}`;
+    if (contextKey !== cachedContextKey) {
+      cachedContext = {
+        trend: getTrend(h4History),
+        structure: getStructure(h1History),
+        sweep: detectLiquiditySweep(h1History)
+      };
+      cachedContextKey = contextKey;
+    }
     // One shared strategy evaluation drives both the decision and its diagnostics.
-    const setup = evaluateSetup(h4History, h1History, m15History, symbol);
+    const setup = evaluateSetup(h4History, h1History, m15History, symbol, cachedContext);
     recordDiagnostics(diagnostics, setup, signalCloseTime);
     if (setup.side === "WAIT") {
       countSetupRejection(diagnostics, setup);
@@ -2092,7 +2114,7 @@ async function handleCommand(env, update) {
         "Monitoring: XAUUSD and seven major FX pairs",
         "Early WATCH alerts: ON",
         "Confirmed BUY/SELL alerts with entry, SL and TP: ON",
-        "Scan interval: 5 minutes (completed candles only)",
+        "Each pair is checked on a rotating schedule (about every 20 minutes)",
         "Use /stopsignals to disable."
       ].join("\n"));
     }
@@ -2113,7 +2135,7 @@ async function handleCommand(env, update) {
         `Automatic notifications: ${user?.notifications ? "ON 🟢" : "OFF 🔴"}`,
         "News/calendar checks: Every 5 minutes",
         `Technical BUY/SELL alerts: ${user?.technicalSignals ? "ON 🟢" : "OFF 🔴"}`,
-        "Signal scan interval: Every 5 minutes"
+        "Signal scan interval: Rotating batches (about every 20 minutes per pair)"
       ].join("\n"));
     }
     if (command === "/signals") {
