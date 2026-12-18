@@ -26,5 +26,5 @@ test("scheduled symbol batches rotate without losing or duplicating symbols", ()
 
 test("Worker configuration explicitly removes the legacy 50 ms CPU cap", () => {
   const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
-  assert.match(config, /\\[limits\\]\\s*cpu_ms\\s*=\\s*30000/);
+  assert.match(config, /\[limits\]\s*cpu_ms\s*=\s*30000/);
 });
