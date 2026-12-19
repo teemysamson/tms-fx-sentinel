@@ -12,7 +12,7 @@ const RULES = [
   ["BTCUSD", /\b(bitcoin|btc|bitcoin etf|spot bitcoin|bitcoin mining|bitcoin halving|bitcoin wallet|bitcoin exchange)\b/i]
 ];
 
-const USD_RULE = /\b(us dollar|usd|federal reserve|fed(?:eral)? funds|fomc|powell|us treasury|treasury yields?|real yields?|us cpi|us pce|us inflation|us payrolls?|nonfarm payrolls?|us jobs report|us gdp|united states economy)\b/i;
+const USD_RULE = /\b(us dollar|usd|federal reserve|\\bfed\\b|fed(?:eral)? funds|fomc|powell|us treasury|treasury yields?|real yields?|us cpi|us pce|us inflation|us payrolls?|nonfarm payrolls?|us jobs report|us gdp|united states economy)\b/i;
 const MARKET_ORDER = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD", "BTCUSD"];
 const LABELS = {
   XAUUSD: "Gold (XAUUSD)", EURUSD: "EURUSD", GBPUSD: "GBPUSD",
