@@ -1,18 +1,18 @@
 // Conservative headline relevance for the monitored markets.
 // This module classifies relevance only; it never generates a trading direction.
 const RULES = [
-  ["XAUUSD", /\\b(gold|bullion|precious metals?|xau|central bank gold|gold reserves?)\\b/i],
-  ["EURUSD", /\\b(euro|eur|eurozone|european central bank|ecb)\\b/i],
-  ["GBPUSD", /\\b(pound sterling|british pound|sterling|gbp|bank of england|boe|uk economy|uk inflation|uk jobs?)\\b/i],
-  ["USDJPY", /\\b(yen|jpy|bank of japan|boj|japan(?:ese)? (?:cpi|inflation|wages?|economy)|japan intervention)\\b/i],
-  ["USDCHF", /\\b(swiss franc|chf|swiss national bank|snb|switzerland(?:'s)? (?:cpi|inflation|economy))\\b/i],
-  ["USDCAD", /\\b(canadian dollar|loonie|cad|bank of canada|boc|canada(?:'s)? (?:cpi|inflation|jobs?|economy)|crude oil|wti|brent)\\b/i],
-  ["AUDUSD", /\\b(australian dollar|aussie|aud|reserve bank of australia|rba|australia(?:'s)? (?:cpi|inflation|jobs?|economy)|china(?:'s)? (?:growth|economy|manufacturing|pmi))\\b/i],
-  ["NZDUSD", /\\b(new zealand dollar|kiwi|nzd|reserve bank of new zealand|rbnz|new zealand(?:'s)? (?:cpi|inflation|jobs?|economy)|dairy prices?)\\b/i],
-  ["BTCUSD", /\\b(bitcoin|btc|bitcoin etf|spot bitcoin|bitcoin mining|bitcoin halving|bitcoin wallet|bitcoin exchange)\\b/i]
+  ["XAUUSD", /\b(gold|bullion|precious metals?|xau|central bank gold|gold reserves?)\b/i],
+  ["EURUSD", /\b(euro|eur|eurozone|european central bank|ecb)\b/i],
+  ["GBPUSD", /\b(pound sterling|british pound|sterling|gbp|bank of england|boe|uk economy|uk inflation|uk jobs?)\b/i],
+  ["USDJPY", /\b(yen|jpy|bank of japan|boj|japan(?:ese)? (?:cpi|inflation|wages?|economy)|japan intervention)\b/i],
+  ["USDCHF", /\b(swiss franc|chf|swiss national bank|snb|switzerland(?:'s)? (?:cpi|inflation|economy))\b/i],
+  ["USDCAD", /\b(canadian dollar|loonie|cad|bank of canada|boc|canada(?:'s)? (?:cpi|inflation|jobs?|economy)|crude oil|wti|brent)\b/i],
+  ["AUDUSD", /\b(australian dollar|aussie|aud|reserve bank of australia|rba|australia(?:'s)? (?:cpi|inflation|jobs?|economy)|china(?:'s)? (?:growth|economy|manufacturing|pmi))\b/i],
+  ["NZDUSD", /\b(new zealand dollar|kiwi|nzd|reserve bank of new zealand|rbnz|new zealand(?:'s)? (?:cpi|inflation|jobs?|economy)|dairy prices?)\b/i],
+  ["BTCUSD", /\b(bitcoin|btc|bitcoin etf|spot bitcoin|bitcoin mining|bitcoin halving|bitcoin wallet|bitcoin exchange)\b/i]
 ];
 
-const USD_RULE = /\\b(us dollar|usd|federal reserve|fed(?:eral)? funds|fomc|powell|us treasury|treasury yields?|real yields?|us cpi|us pce|us inflation|us payrolls?|nonfarm payrolls?|us jobs report|us gdp|united states economy)\\b/i;
+const USD_RULE = /\b(us dollar|usd|federal reserve|fed(?:eral)? funds|fomc|powell|us treasury|treasury yields?|real yields?|us cpi|us pce|us inflation|us payrolls?|nonfarm payrolls?|us jobs report|us gdp|united states economy)\b/i;
 const MARKET_ORDER = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD", "BTCUSD"];
 const LABELS = {
   XAUUSD: "Gold (XAUUSD)", EURUSD: "EURUSD", GBPUSD: "GBPUSD",
