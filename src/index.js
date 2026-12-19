@@ -1,6 +1,7 @@
 import { handleHeadwayIngest } from "./headway.js";
 import { buildRiskTargets } from "./risk-targets.js";
 import { minimumKvExpirationTtl, rotatingSymbols } from "./backtest-runtime.js";
+import { classifyMarketNews, filterMarketNews, newsInstrumentLabel } from "./market-news.js";
 
 const SYMBOLS = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD"];
 const FOREX = SYMBOLS.filter(s => s !== "XAUUSD");
@@ -593,9 +594,9 @@ async function marketMessage(symbols) {
 // --------------------------------------------------
 
 async function getNews() {
-  const data = await fetchJSON(`${API}/news/market?language=en&country=US&maxResults=10`);
-  if (Array.isArray(data)) return data;
-  return data.articles || data.results || [];
+  const data = await fetchJSON(`${API}/news/market?language=en&country=US&maxResults=30`);
+  const items = Array.isArray(data) ? data : data.articles || data.results || [];
+  return items.filter(item => item && typeof item === "object");
 }
 
 function newsKey(item) {
@@ -603,10 +604,13 @@ function newsKey(item) {
 }
 
 function newsMessage(item) {
+  const relevance = classifyMarketNews(item);
   return [
     "📰 MARKET NEWS", "",
     item.title || "Untitled news",
     item.description || "",
+    `Relevant markets: ${relevance.length ? relevance.map(newsInstrumentLabel).join(", ") : "General / not classified"}`,
+    "Interpretation: Headline relevance only; not a BUY/SELL signal.",
     `Publisher: ${item.publisher || "Unknown"}`,
     `Published: ${formatTime(item.publishedDate)}`,
     item.url || ""
@@ -803,9 +807,9 @@ async function runScheduled(env) {
 
       for (const item of news) {
         const key = newsKey(item);
-        if (!user.newsSeen.includes(key)) {
-          if (await notifyUser(env, chatId, newsMessage(item))) user.newsSeen.push(key);
-        }
+        // Skip headlines with no defensible match to a monitored market.
+        if (!classifyMarketNews(item).length || user.newsSeen.includes(key)) continue;
+        if (await notifyUser(env, chatId, newsMessage(item))) user.newsSeen.push(key);
       }
       for (const event of events) {
         const key = eventKey(event);
@@ -2031,7 +2035,7 @@ async function handleCommand(env, update) {
       return reply(env, chatId, [
         "👋 WELCOME TO TMS FX SENTINEL", "",
         "/market — All prices", "/gold — Gold price",
-        "/forex — Forex prices", "/news — Market news",
+        "/forex — Forex prices", "/news — Gold, FX and BTC news",
         "/calendar — Economic calendar",
         "/analyze XAUUSD — Analyse instrument",
         "/scan — Scan all eight instruments",
@@ -2047,7 +2051,7 @@ async function handleCommand(env, update) {
     if (command === "/help") {
       return reply(env, chatId, [
         "📖 TMS FX SENTINEL COMMANDS", "",
-        "/market", "/gold", "/forex", "/news", "/calendar",
+        "/market", "/gold", "/forex", "/news [XAUUSD|EURUSD|GBPUSD|USDJPY|USDCHF|USDCAD|AUDUSD|NZDUSD|BTCUSD]", "/calendar",
         "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
         "/backtest all", "/backtest status", "/signals", "/autonotify", "/signalnotify",
         "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status"
@@ -2058,9 +2062,13 @@ async function handleCommand(env, update) {
     if (command === "/forex") return replyLong(env, chatId, await marketMessage(FOREX));
     if (command === "/news") {
       const news = await getNews();
-      return replyLong(env, chatId, news.length
-        ? news.slice(0, 5).map(newsMessage).join("\n\n──────────\n\n")
-        : "No market news available.");
+      const requestedMarket = argument || "ALL";
+      const filtered = filterMarketNews(news, requestedMarket);
+      return replyLong(env, chatId, filtered.length
+        ? filtered.slice(0, 10).map(newsMessage).join("\n\n──────────\n\n")
+        : requestedMarket === "ALL"
+          ? "No relevant Gold, FX or Bitcoin headlines are available from the current news feed."
+          : `No ${requestedMarket} headlines found in the current Biquote news feed. The feed may not provide dedicated coverage for that market.`);
     }
     if (command === "/calendar") {
       const events = await getCalendar();
@@ -2164,7 +2172,7 @@ async function handleCommand(env, update) {
       return reply(env, chatId, [
         "🟢 TMS FX SENTINEL", "", "Bot: Online",
         `Engine: ${STRATEGY_VERSION}`,
-        "Market data: Biquote API", "News monitoring: Available",
+        "Market data: Biquote API", "News monitoring: Gold, seven FX pairs and BTCUSD (provider-dependent)",
         "Economic calendar: Available", "Strategy: ICT / SMC-inspired",
         "Technical analysis: Experimental", "Historical backtesting: Available",
         "Automatic technical alerts: User opt-in", "Automated orders: DISABLED",
