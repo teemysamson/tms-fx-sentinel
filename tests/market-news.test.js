@@ -17,7 +17,7 @@ test("US macro headlines are relevant to USD-linked markets including Gold and B
   assert.equal(result.length, 9);
 });
 
-test("currency-specific headlines map to the corresponding pair", () => {
+test("standalone Fed headlines are recognized as USD macro news", () => {\n  assert.equal(classifyMarketNews({ title: "Fed officials signal patience on rates" }).length, 9);\n});\n\ntest("currency-specific headlines map to the corresponding pair", () => {
   assert.deepEqual(
     classifyMarketNews({ title: "Bank of England signals a cautious outlook" }),
     ["GBPUSD"]
