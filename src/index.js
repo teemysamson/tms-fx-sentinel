@@ -551,10 +551,12 @@ async function handleSuccessfulStarsPayment(env, message) {
   }
   const chargeKey = `stars:charge:${payment.telegram_payment_charge_id}`;
   const existingChargeRaw = await getKV(env, chargeKey);
-  const now = Date.now();
+  const messageTime = Number(message.date) * 1000;
+  const now = Number.isFinite(messageTime) && messageTime > 0 ? messageTime : Date.now();
   let charge;
   if (existingChargeRaw) {
     charge = JSON.parse(existingChargeRaw);
+    if (charge.status !== "paid") throw new Error("This Stars charge is not in a refundable paid state.");
     if (String(charge.chatId) !== String(chatId) ||
         String(charge.telegramUserId) !== String(telegramUserId) ||
         Number(charge.stars) !== Number(order.stars)) {
@@ -577,18 +579,11 @@ async function handleSuccessfulStarsPayment(env, message) {
     // expiry is reused rather than extending access a second time.
     await putKV(env, chargeKey, JSON.stringify(charge));
   }
-  const user = await getUser(env, chatId) || {};
-  user.chatId = String(chatId);
-  const currentExpiry = Date.parse(user.subscription?.expiresAt || "");
-  if (!Number.isFinite(currentExpiry) || currentExpiry < Date.parse(charge.expiresAt)) {
-    user.subscription = {
-      plan: charge.plan, status: "active",
-      startedAt: activeSubscription(user, now) && user.subscription?.startedAt
-        ? user.subscription.startedAt : charge.paidAt,
-      expiresAt: charge.expiresAt,
-      lastChargeId: payment.telegram_payment_charge_id
-    };
-    await saveUser(env, chatId, user);
+  await rebuildSubscriptionFromCharges(env, chatId);
+  const activatedUser = await getUser(env, chatId);
+  const activatedExpiry = activatedUser?.subscription?.expiresAt;
+  if (!activeSubscription(activatedUser)) {
+    throw new Error("Stars payment was recorded, but subscription activation needs retry.");
   }
   order.status = "paid";
   order.paidAt = charge.paidAt;
@@ -598,7 +593,7 @@ async function handleSuccessfulStarsPayment(env, message) {
     "🎉 PAYMENT CONFIRMED — PREMIUM ACTIVATED",
     `Plan: ${STARS_PLANS[order.plan].label}`,
     `Paid: ${order.stars} Telegram Stars`,
-    `Premium access until: ${formatTime(charge.expiresAt)}`,
+    `Premium access until: ${formatTime(activatedExpiry)}`,
     "",
     "Use /myplan to check your subscription. Thank you for supporting TMS FX SENTINEL!"
   ].join("\n"));
@@ -612,7 +607,7 @@ async function requirePremium(env, chatId) {
   return false;
 }
 
-async function rebuildSubscriptionAfterRefund(env, chatId) {
+async function rebuildSubscriptionFromCharges(env, chatId) {
   const charges = [];
   let cursor;
   do {
@@ -637,6 +632,8 @@ async function rebuildSubscriptionAfterRefund(env, chatId) {
     const days = Number(charge.days) || STARS_PLANS[charge.plan]?.days;
     if (!Number.isFinite(paidAt) || !Number.isFinite(days) || days <= 0) continue;
     expiry = Math.max(expiry, paidAt) + days * 86400000;
+    charge.expiresAt = new Date(expiry).toISOString();
+    await putKV(env, `stars:charge:${charge.telegramPaymentChargeId}`, JSON.stringify(charge));
     startedAt ||= charge.paidAt;
     latest = charge;
   }
@@ -675,7 +672,7 @@ async function refundStarsPayment(env, telegramUserId, chargeId) {
   charge.status = "refunded";
   charge.refundedAt = new Date().toISOString();
   await putKV(env, key, JSON.stringify(charge));
-  await rebuildSubscriptionAfterRefund(env, charge.chatId);
+  await rebuildSubscriptionFromCharges(env, charge.chatId);
   return "✅ Telegram confirmed the Stars refund and the customer's remaining premium time has been recalculated.";
 }
 
