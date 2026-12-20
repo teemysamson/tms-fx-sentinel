@@ -2299,15 +2299,17 @@ async function handleCommand(env, update) {
         : "No high-impact events available.");
     }
     if (command === "/history") return replyLong(env, chatId, await historyArchiveStatus(env));
-    if (mand === "/analyze")  && !(await requirePremium(env, chatId))) return;
     if (command === "/analyze") {
+      if (!(await requirePremium(env, chatId))) return;
       const report = await analyzeMarketReport(argument || "XAUUSD");
       return sendAnalysisReport(env, chatId, report);
     }
-    if (mand === "/scan") return sendFullMarketScan(env, chatId) && !(await requirePremium(env, chatId))) return;
-    if (command === "/scan") return sendFullMarketScan(env, chatId);
-    if (mand === "/backtest" && argument === "STATUS")  && !(await requirePremium(env, chatId))) return;
+    if (command === "/scan") {
+      if (!(await requirePremium(env, chatId))) return;
+      return sendFullMarketScan(env, chatId);
+    }
     if (command === "/backtest" && argument === "STATUS") {
+      if (!(await requirePremium(env, chatId))) return;
       const jobId = await getKV(env, `backtest-latest:${chatId}`);
       if (!jobId) return reply(env, chatId, "No recent backtest job found for this chat.");
       const raw = await getKV(env, `backtest-job:${jobId}`);
@@ -2324,8 +2326,8 @@ async function handleCommand(env, update) {
         `Job ${job.jobId}: ${displayStatus} — ${done}/${SYMBOLS.length} instruments`
       ].join("\n"));
     }
-    if (mand === "/backtest")  && !(await requirePremium(env, chatId))) return;
     if (command === "/backtest") {
+      if (!(await requirePremium(env, chatId))) return;
       if (argument === "ALL") {
         return reply(env, chatId, await enqueueBacktestAll(env, chatId, update.update_id));
       }
@@ -2373,8 +2375,8 @@ async function handleCommand(env, update) {
         "Signal scan interval: Rotating batches (about every 20 minutes per pair)"
       ].join("\n"));
     }
-    if (mand === "/signals")  && !(await requirePremium(env, chatId))) return;
     if (command === "/signals") {
+      if (!(await requirePremium(env, chatId))) return;
       return reply(env, chatId, [
         "📊 TMS SENTINEL STRATEGY ENGINE", "",
         `Engine version: ${STRATEGY_VERSION}`,
