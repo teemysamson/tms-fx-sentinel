@@ -654,7 +654,7 @@ async function rebuildSubscriptionAfterRefund(env, chatId) {
 }
 
 async function refundStarsPayment(env, telegramUserId, chargeId) {
-  if (!/^\\d+$/.test(String(telegramUserId)) || !String(chargeId || "").trim()) {
+  if (!/^\d+$/.test(String(telegramUserId)) || !String(chargeId || "").trim()) {
     throw new Error("Usage: /refund <telegram_user_id> <telegram_payment_charge_id>");
   }
   const key = `stars:charge:${chargeId}`;
