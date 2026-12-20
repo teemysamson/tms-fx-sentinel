@@ -196,3 +196,46 @@ test("pre-checkout rejects wrong payer, currency, and amount", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("monthly Stars payment activates thirty days and duplicate charge updates do not extend twice", async () => {
+  const payload = "tmsstars:monthly:order-monthly";
+  const kv = new MemoryKV({
+    [`stars:order:${payload}`]: JSON.stringify({
+      payload, plan: "monthly", stars: 1250, days: 30,
+      chatId: "66", telegramUserId: "66", status: "pending"
+    })
+  });
+  const env = makeEnv(kv);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ ok: true, result: true });
+  try {
+    const paidAt = Math.floor(Date.now() / 1000);
+    const update = {
+      message: {
+        date: paidAt,
+        chat: { id: 66, type: "private" },
+        from: { id: 66 },
+        successful_payment: {
+          currency: "XTR", total_amount: 1250,
+          invoice_payload: payload,
+          telegram_payment_charge_id: "charge-monthly-1",
+          provider_payment_charge_id: ""
+        }
+      }
+    };
+    await sendUpdate(env, { update_id: 20, ...update });
+    const firstUser = JSON.parse(await kv.get("user:66"));
+    const firstExpiry = Date.parse(firstUser.subscription.expiresAt);
+    assert.ok(firstExpiry >= paidAt * 1000 + 30 * 86400000 - 5000);
+    assert.ok(firstExpiry <= paidAt * 1000 + 30 * 86400000 + 5000);
+
+    await sendUpdate(env, { update_id: 21, ...update });
+    const secondUser = JSON.parse(await kv.get("user:66"));
+    assert.equal(Date.parse(secondUser.subscription.expiresAt), firstExpiry);
+    const charge = JSON.parse(await kv.get("stars:charge:charge-monthly-1"));
+    assert.equal(charge.days, 30);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
