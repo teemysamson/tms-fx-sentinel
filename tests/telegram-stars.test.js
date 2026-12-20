@@ -113,7 +113,7 @@ test("successful Stars payment activates the matching seven-day subscription", a
 });
 
 
-test("refund command is owner-only and recalculates premium access after Telegram confirms", async () => {
+test("refund command is owner-only and recalculates premium access after Telegram confirms the refund", async () => {
   const chargeId = "charge-refund-1";
   const paidAt = new Date(Date.now() - 60_000).toISOString();
   const expiresAt = new Date(Date.now() + 6 * 86400000).toISOString();
