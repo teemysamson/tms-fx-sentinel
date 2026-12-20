@@ -111,3 +111,88 @@ test("successful Stars payment activates the matching seven-day subscription", a
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("refund command is owner-only and recalculates premium access after Telegram confirms", async () => {
+  const chargeId = "charge-refund-1";
+  const paidAt = new Date(Date.now() - 60_000).toISOString();
+  const expiresAt = new Date(Date.now() + 6 * 86400000).toISOString();
+  const kv = new MemoryKV({
+    [`stars:charge:${chargeId}`]: JSON.stringify({
+      telegramPaymentChargeId: chargeId, telegramUserId: "88",
+      chatId: "88", plan: "weekly", stars: 400, days: 7,
+      paidAt, expiresAt, status: "paid"
+    }),
+    "user:88": JSON.stringify({
+      chatId: "88",
+      subscription: { plan: "weekly", status: "active", startedAt: paidAt, expiresAt, lastChargeId: chargeId }
+    })
+  });
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "999";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    const denied = await sendUpdate(env, {
+      update_id: 3,
+      message: { chat: { id: 88, type: "private" }, from: { id: 88 }, text: `/refund 88 ${chargeId}` }
+    });
+    assert.equal(denied.status, 200);
+    assert.equal(calls.length, 0);
+
+    const approved = await sendUpdate(env, {
+      update_id: 4,
+      message: { chat: { id: 999, type: "private" }, from: { id: 999 }, text: `/refund 88 ${chargeId}` }
+    });
+    assert.equal(approved.status, 200);
+    const refundCall = calls.find(call => call.url.includes("refundStarPayment"));
+    assert.equal(refundCall.body.user_id, 88);
+    assert.equal(refundCall.body.telegram_payment_charge_id, chargeId);
+    const charge = JSON.parse(await kv.get(`stars:charge:${chargeId}`));
+    assert.equal(charge.status, "refunded");
+    const user = JSON.parse(await kv.get("user:88"));
+    assert.equal(user.subscription, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("pre-checkout rejects wrong payer, currency, and amount", async () => {
+  const payload = "tmsstars:monthly:order-invalid";
+  const kv = new MemoryKV({
+    [`stars:order:${payload}`]: JSON.stringify({
+      payload, plan: "monthly", stars: 1250, days: 30,
+      chatId: "77", telegramUserId: "77", status: "pending"
+    })
+  });
+  const env = makeEnv(kv);
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    for (const [id, from, currency, amount] of [
+      ["wrong-user", 78, "XTR", 1250],
+      ["wrong-currency", 77, "USD", 1250],
+      ["wrong-amount", 77, "XTR", 1200]
+    ]) {
+      await sendUpdate(env, {
+        update_id: 10 + calls.length,
+        pre_checkout_query: {
+          id, from: { id: from }, currency,
+          total_amount: amount, invoice_payload: payload
+        }
+      });
+      const answer = calls.filter(call => call.url.includes("answerPreCheckoutQuery")).at(-1);
+      assert.equal(answer.body.ok, false);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
