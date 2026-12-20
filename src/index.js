@@ -424,6 +424,179 @@ async function saveUser(env, chatId, user) {
   }
 }
 
+// --------------------------------------------------
+// TELEGRAM STARS SUBSCRIPTIONS
+// --------------------------------------------------
+
+const STARS_PLANS = {
+  weekly: { stars: 400, days: 7, label: "Weekly Premium" },
+  monthly: { stars: 1250, days: 30, label: "Monthly Premium" }
+};
+
+function activeSubscription(user, now = Date.now()) {
+  const sub = user?.subscription;
+  return !!sub && sub.status === "active" &&
+    Number.isFinite(Date.parse(sub.expiresAt)) &&
+    Date.parse(sub.expiresAt) > now;
+}
+
+function subscriptionStatusText(user) {
+  const sub = user?.subscription;
+  if (!activeSubscription(user)) {
+    return "No active premium subscription. Use /plans to view options.";
+  }
+  return [
+    "⭐ TMS FX SENTINEL PREMIUM",
+    `Plan: ${STARS_PLANS[sub.plan]?.label || sub.plan}`,
+    `Expires: ${formatTime(sub.expiresAt)}`,
+    "Status: ACTIVE"
+  ].join("\n");
+}
+
+function subscriptionTerms() {
+  return [
+    "📜 TMS FX SENTINEL — PREMIUM TERMS",
+    "",
+    "Premium access includes detailed instrument analysis, full market scans, technical BUY/SELL alerts, and historical backtesting.",
+    "Basic market prices, general market news and the economic calendar remain free.",
+    "",
+    "Prices: 400 Stars for 7 days; 1,250 Stars for 30 days.",
+    "Both plans are one-time purchases. They do not renew automatically. Renew manually when access expires.",
+    "",
+    "Premium access starts only after Telegram confirms successful payment. Access time is added to any unexpired premium period.",
+    "Trading analysis is informational, can be inaccurate, and is not a guarantee of profit or a personal investment recommendation. TMS FX SENTINEL does not place trades or manage customer funds.",
+    "For payment problems or refund requests, use /paysupport. Refunds are reviewed individually under applicable Telegram Stars rules and law.",
+    "",
+    "By sending /agree, you confirm that you have read and accept these terms."
+  ].join("\n");
+}
+
+async function createStarsInvoice(env, chatId, telegramUserId, planName) {
+  const plan = STARS_PLANS[planName];
+  if (!plan) return reply(env, chatId, "Choose /subscribe weekly or /subscribe monthly.");
+  if (!hasKV(env)) return reply(env, chatId, "Payments are temporarily unavailable because subscription storage is not configured.");
+  const user = await getUser(env, chatId) || {};
+  if (!user.termsAcceptedAt) {
+    return reply(env, chatId, "Please read /terms and then send /agree before purchasing.");
+  }
+  const payload = `tmsstars:${planName}:${crypto.randomUUID()}`;
+  const order = {
+    payload, plan: planName, stars: plan.stars, days: plan.days,
+    chatId: String(chatId), telegramUserId: String(telegramUserId),
+    status: "pending", createdAt: new Date().toISOString()
+  };
+  await putKV(env, `stars:order:${payload}`, JSON.stringify(order), { expirationTtl: 86400 });
+  try {
+    await telegramCall(env.TELEGRAM_BOT_TOKEN, "sendInvoice", {
+      chat_id: chatId,
+      title: `TMS FX SENTINEL — ${plan.label}`,
+      description: `${plan.days} days of premium market analysis and technical alerts.`,
+      payload,
+      provider_token: "",
+      currency: "XTR",
+      prices: [{ label: plan.label, amount: plan.stars }],
+      start_parameter: `tms-${planName}`
+    });
+  } catch (error) {
+    order.status = "invoice_failed";
+    order.error = errorText(error);
+    await putKV(env, `stars:order:${payload}`, JSON.stringify(order), { expirationTtl: 86400 });
+    throw error;
+  }
+}
+
+async function handlePreCheckout(env, query) {
+  const queryId = query?.id;
+  if (!queryId) return;
+  let ok = false;
+  let errorMessage = "This payment request is no longer valid. Please start again with /subscribe.";
+  try {
+    const payload = query.invoice_payload;
+    const raw = payload ? await getKV(env, `stars:order:${payload}`) : null;
+    const order = raw ? JSON.parse(raw) : null;
+    ok = !!order && order.status === "pending" &&
+      order.currency !== "INVALID" &&
+      String(query.from?.id) === order.telegramUserId &&
+      query.currency === "XTR" &&
+      Number(query.total_amount) === order.stars;
+  } catch (error) {
+    console.error("Stars pre-checkout validation failed:", errorText(error));
+    errorMessage = "Payment verification is temporarily unavailable. Please try again.";
+  }
+  await telegramCall(env.TELEGRAM_BOT_TOKEN, "answerPreCheckoutQuery", {
+    pre_checkout_query_id: queryId,
+    ok,
+    ...(!ok ? { error_message: errorMessage } : {})
+  });
+}
+
+async function handleSuccessfulStarsPayment(env, message) {
+  const payment = message?.successful_payment;
+  const chatId = message?.chat?.id;
+  const telegramUserId = message?.from?.id;
+  if (!payment || chatId == null || telegramUserId == null) return;
+  if (payment.currency !== "XTR" || !payment.telegram_payment_charge_id) {
+    throw new Error("Successful payment has invalid Stars currency or charge identifier.");
+  }
+  const payload = payment.invoice_payload;
+  const orderKey = `stars:order:${payload}`;
+  const raw = await getKV(env, orderKey);
+  if (!raw) throw new Error("Successful Stars payment has no matching pending order.");
+  const order = JSON.parse(raw);
+  if (order.status === "paid") return;
+  if (order.status !== "pending" ||
+      String(order.chatId) !== String(chatId) ||
+      String(order.telegramUserId) !== String(telegramUserId) ||
+      Number(payment.total_amount) !== Number(order.stars)) {
+    throw new Error("Successful Stars payment did not match its pending order.");
+  }
+  const chargeKey = `stars:charge:${payment.telegram_payment_charge_id}`;
+  if (await getKV(env, chargeKey)) return;
+  const user = await getUser(env, chatId) || {};
+  const now = Date.now();
+  const existingExpiry = activeSubscription(user, now)
+    ? Date.parse(user.subscription.expiresAt) : now;
+  const expiresAt = new Date(existingExpiry + order.days * 86400000).toISOString();
+  const charge = {
+    telegramPaymentChargeId: payment.telegram_payment_charge_id,
+    providerPaymentChargeId: payment.provider_payment_charge_id || null,
+    telegramUserId: String(telegramUserId), chatId: String(chatId),
+    plan: order.plan, stars: order.stars,
+    paidAt: new Date(now).toISOString(), expiresAt, status: "paid"
+  };
+  // Persist the charge first so Telegram retries cannot silently create a second
+  // ledger entry. KV is eventually consistent, so this is idempotent best-effort.
+  await putKV(env, chargeKey, JSON.stringify(charge));
+  user.chatId = String(chatId);
+  user.subscription = {
+    plan: order.plan, status: "active", startedAt: user.subscription?.startedAt && activeSubscription(user, now)
+      ? user.subscription.startedAt : charge.paidAt,
+    expiresAt, lastChargeId: payment.telegram_payment_charge_id
+  };
+  await saveUser(env, chatId, user);
+  order.status = "paid";
+  order.paidAt = charge.paidAt;
+  order.telegramPaymentChargeId = payment.telegram_payment_charge_id;
+  await putKV(env, orderKey, JSON.stringify(order), { expirationTtl: 86400 * 365 });
+  await reply(env, chatId, [
+    "🎉 PAYMENT CONFIRMED — PREMIUM ACTIVATED",
+    `Plan: ${STARS_PLANS[order.plan].label}`,
+    `Paid: ${order.stars} Telegram Stars`,
+    `Premium access until: ${formatTime(expiresAt)}`,
+    "",
+    "Use /myplan to check your subscription. Thank you for supporting TMS FX SENTINEL!"
+  ].join("\n"));
+}
+
+async function requirePremium(env, chatId) {
+  const user = await getUser(env, chatId);
+  if (activeSubscription(user)) return true;
+  await reply(env, chatId,
+    "⭐ This is a Premium feature. Use /plans to view subscriptions. Basic prices, news and the economic calendar remain free.");
+  return false;
+}
+
+
 async function migrateSubscriberIndex(env) {
   if (!hasKV(env) || await getKV(env, "subscribers-index-ready:v1")) return true;
   const retryAfter = Number(await getKV(env, "subscribers-index-retry:v1") || 0);
@@ -689,7 +862,7 @@ async function notifyUser(env, chatId, message) {
 }
 
 async function runTechnicalSignalAlerts(env, subscribers, symbols = SYMBOLS) {
-  const targets = subscribers.filter(x => x.user?.technicalSignals === true);
+  const targets = subscribers.filter(x => x.user?.technicalSignals === true && activeSubscription(x.user));
   if (!targets.length) return;
   for (const symbol of symbols) {
     let report;
@@ -2018,6 +2191,12 @@ async function backtestAll(env) {
 // --------------------------------------------------
 
 async function handleCommand(env, update) {
+  if (update.pre_checkout_query) {
+    return handlePreCheckout(env, update.pre_checkout_query);
+  }
+  if (update.message?.successful_payment) {
+    return handleSuccessfulStarsPayment(env, update.message);
+  }
   const message = update.message;
   if (!message || typeof message.text !== "string") return;
   const chatId = message.chat?.id;
@@ -2027,6 +2206,45 @@ async function handleCommand(env, update) {
   const argument = (parts[1] || "").toUpperCase();
 
   try {
+    if (command === "/plans") {
+      return reply(env, chatId, [
+        "⭐ TMS FX SENTINEL PREMIUM PLANS", "",
+        "7 days — 400 Telegram Stars",
+        "30 days — 1,250 Telegram Stars",
+        "",
+        "Premium: detailed analysis, full market scans, technical BUY/SELL alerts and historical backtesting.",
+        "Free: market prices, general news and economic calendar.",
+        "Purchases are one-time; no automatic renewal.",
+        "Read /terms, send /agree, then /subscribe weekly or /subscribe monthly."
+      ].join("\n"));
+    }
+    if (command === "/terms") return replyLong(env, chatId, subscriptionTerms());
+    if (command === "/agree") {
+      const user = await getUser(env, chatId) || {};
+      user.chatId = String(chatId);
+      user.termsAcceptedAt = new Date().toISOString();
+      await saveUser(env, chatId, user);
+      return reply(env, chatId, "✅ Terms accepted. You can now purchase with /subscribe weekly or /subscribe monthly.");
+    }
+    if (command === "/subscribe") {
+      const plan = (parts[1] || "").toLowerCase();
+      if (!STARS_PLANS[plan]) return reply(env, chatId, "Choose /subscribe weekly (400 Stars) or /subscribe monthly (1,250 Stars).");
+      if (message.chat?.type && message.chat.type !== "private") {
+        return reply(env, chatId, "For account security, subscriptions can only be purchased in a private chat with the bot.");
+      }
+      return createStarsInvoice(env, chatId, message.from?.id ?? chatId, plan);
+    }
+    if (command === "/myplan") return reply(env, chatId, subscriptionStatusText(await getUser(env, chatId)));
+    if (command === "/paysupport") {
+      const user = await getUser(env, chatId);
+      return reply(env, chatId, [
+        "💬 TMS FX SENTINEL PAYMENT SUPPORT",
+        "Please send the issue you experienced, the plan purchased, and the approximate payment date.",
+        "Your Telegram Stars charge reference is stored after successful payment for verification and refund review.",
+        "Do not send passwords, login codes, wallet seed phrases or private keys.",
+        user?.subscription ? `Current plan status: ${subscriptionStatusText(user)}` : "No subscription is currently recorded."
+      ].join("\n"));
+    }
     if (command === "/start") {
       const user = await getUser(env, chatId) || {};
       user.chatId = String(chatId);
@@ -2045,7 +2263,10 @@ async function handleCommand(env, update) {
         "/signals — Strategy status", "/autonotify — News/calendar alerts",
         "/signalnotify — Automatic BUY/SELL alerts", "/stopsignals — Stop technical alerts",
         "/stopnotify — Stop news/calendar alerts", "/notifystatus — Alert status",
-        "/history — Archived candle coverage", "/status — Bot status", "/help — Commands"
+        "/history — Archived candle coverage", "/status — Bot status",
+        "/plans — Premium plans", "/terms — Subscription terms", "/agree — Accept terms",
+        "/subscribe weekly|monthly — Buy Premium", "/myplan — Subscription status",
+        "/paysupport — Payment support", "/help — Commands"
       ].join("\n"));
     }
     if (command === "/help") {
@@ -2054,7 +2275,8 @@ async function handleCommand(env, update) {
         "/market", "/gold", "/forex", "/news [XAUUSD|EURUSD|GBPUSD|USDJPY|USDCHF|USDCAD|AUDUSD|NZDUSD|BTCUSD]", "/calendar",
         "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
         "/backtest all", "/backtest status", "/signals", "/autonotify", "/signalnotify",
-        "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status"
+        "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status",
+        "/plans", "/terms", "/agree", "/subscribe weekly|monthly", "/myplan", "/paysupport"
       ].join("\n"));
     }
     if (command === "/market") return replyLong(env, chatId, await marketMessage(SYMBOLS));
@@ -2077,11 +2299,14 @@ async function handleCommand(env, update) {
         : "No high-impact events available.");
     }
     if (command === "/history") return replyLong(env, chatId, await historyArchiveStatus(env));
+    if (mand === "/analyze")  && !(await requirePremium(env, chatId))) return;
     if (command === "/analyze") {
       const report = await analyzeMarketReport(argument || "XAUUSD");
       return sendAnalysisReport(env, chatId, report);
     }
+    if (mand === "/scan") return sendFullMarketScan(env, chatId) && !(await requirePremium(env, chatId))) return;
     if (command === "/scan") return sendFullMarketScan(env, chatId);
+    if (mand === "/backtest" && argument === "STATUS")  && !(await requirePremium(env, chatId))) return;
     if (command === "/backtest" && argument === "STATUS") {
       const jobId = await getKV(env, `backtest-latest:${chatId}`);
       if (!jobId) return reply(env, chatId, "No recent backtest job found for this chat.");
@@ -2099,6 +2324,7 @@ async function handleCommand(env, update) {
         `Job ${job.jobId}: ${displayStatus} — ${done}/${SYMBOLS.length} instruments`
       ].join("\n"));
     }
+    if (mand === "/backtest")  && !(await requirePremium(env, chatId))) return;
     if (command === "/backtest") {
       if (argument === "ALL") {
         return reply(env, chatId, await enqueueBacktestAll(env, chatId, update.update_id));
@@ -2114,6 +2340,7 @@ async function handleCommand(env, update) {
       return reply(env, chatId, await activateNotifications(env, chatId));
     }
     if (command === "/signalnotify") {
+      if (!(await requirePremium(env, chatId))) return;
       const user = await getUser(env, chatId) || {};
       user.chatId = String(chatId); user.technicalSignals = true; user.signalSeen ||= [];
       await saveUser(env, chatId, user);
@@ -2146,6 +2373,7 @@ async function handleCommand(env, update) {
         "Signal scan interval: Rotating batches (about every 20 minutes per pair)"
       ].join("\n"));
     }
+    if (mand === "/signals")  && !(await requirePremium(env, chatId))) return;
     if (command === "/signals") {
       return reply(env, chatId, [
         "📊 TMS SENTINEL STRATEGY ENGINE", "",
@@ -2223,7 +2451,7 @@ export default {
         const result = await telegramCall(env.TELEGRAM_BOT_TOKEN, "setWebhook", {
           url: `${url.origin}/webhook`,
           secret_token: env.TELEGRAM_WEBHOOK_SECRET,
-          allowed_updates: ["message"]
+          allowed_updates: ["message", "pre_checkout_query"]
         });
         return jsonResponse(result);
       } catch (error) {
