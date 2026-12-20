@@ -14,3 +14,9 @@ export function rotatingSymbols(symbols, start, count) {
   const size = Math.max(0, Math.min(symbols.length, Math.trunc(Number(count) || 0)));
   return Array.from({ length: size }, (_, index) => symbols[(offset + index) % symbols.length]);
 }
+
+export function isBacktestJobActive(job) {
+  if (!job || typeof job !== "object") return false;
+  if (job.finalSent === true) return false;
+  return !["completed", "failed", "cancelled"].includes(String(job.status || "").toLowerCase());
+}
