@@ -1,6 +1,6 @@
 import { handleHeadwayIngest } from "./headway.js";
 import { buildRiskTargets } from "./risk-targets.js";
-import { minimumKvExpirationTtl, rotatingSymbols } from "./backtest-runtime.js";
+import { isBacktestJobActive, minimumKvExpirationTtl, rotatingSymbols } from "./backtest-runtime.js";
 import { classifyMarketNews, filterMarketNews, newsInstrumentLabel } from "./market-news.js";
 
 const SYMBOLS = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD"];
@@ -1836,6 +1836,23 @@ async function enqueueBacktestAll(env, chatId, updateId) {
   if (!env.BACKTEST_QUEUE) throw new Error("Backtest queue binding unavailable.");
   if (!hasKV(env)) throw new Error("ALERTS KV binding unavailable.");
 
+  // Reuse this chat's active job instead of enqueueing duplicates.
+  const latestJobId = await getKV(env, `backtest-latest:${chatId}`);
+  if (latestJobId) {
+    const latestRaw = await getKV(env, `backtest-job:${latestJobId}`);
+    if (latestRaw) {
+      try {
+        const latestJob = JSON.parse(latestRaw);
+        if (isBacktestJobActive(latestJob)) {
+          const completed = new Set((latestJob.symbolsCompleted || []).filter(symbol => SYMBOLS.includes(symbol))).size;
+          return `⏳ A full backtest is already ${latestJob.status || "active"} (${completed}/${SYMBOLS.length} instruments). Use /backtest status to check progress; I won't start a duplicate.`;
+        }
+      } catch {
+        console.error("Latest backtest job record is unreadable; starting a fresh job.");
+      }
+    }
+  }
+
   const jobId = String(updateId ?? `manual-${Date.now()}`);
   const jobKey = `backtest-job:${jobId}`;
   const existing = await getKV(env, jobKey);
@@ -1927,6 +1944,7 @@ async function processBacktestQueue(batch, env) {
         continue;
       }
       job.status = "running";
+      job.currentSymbol = body.symbol;
       job.startedAt ||= new Date().toISOString();
       job.updatedAt = new Date().toISOString();
       const reportKey = `backtest-report:${body.jobId}:${body.symbol}`;
@@ -1940,6 +1958,8 @@ async function processBacktestQueue(batch, env) {
         await putKV(env, reportKey, report, { expirationTtl: 86400 });
       }
       job.symbolsCompleted = uniqueList([...(job.symbolsCompleted || []), body.symbol], SYMBOLS.length);
+      job.currentSymbol = null;
+      job.lastCompletedSymbol = body.symbol;
       job.symbolsFailed = job.symbolsFailed || [];
       await putKV(env, jobKey, JSON.stringify(job), { expirationTtl: 86400 });
       await finalizeBacktestJob(env, jobKey, job);
@@ -2096,8 +2116,11 @@ async function handleCommand(env, update) {
         : done === SYMBOLS.length ? "finalizing" : job.status || "unknown";
       return reply(env, chatId, [
         "📊 BACKTEST JOB STATUS",
-        `Job ${job.jobId}: ${displayStatus} — ${done}/${SYMBOLS.length} instruments`
-      ].join("\n"));
+        `Job ${job.jobId}: ${displayStatus} — ${done}/${SYMBOLS.length} instruments`,
+        job.currentSymbol ? `Currently processing: ${job.currentSymbol}` : "",
+        job.lastCompletedSymbol ? `Last completed: ${job.lastCompletedSymbol}` : "",
+        job.updatedAt ? `Last update: ${formatTime(job.updatedAt)}` : ""
+      ].filter(Boolean).join("\n"));
     }
     if (command === "/backtest") {
       if (argument === "ALL") {
