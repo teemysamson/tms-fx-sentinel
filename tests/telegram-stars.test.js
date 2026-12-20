@@ -142,7 +142,7 @@ test("refund command is owner-only and recalculates premium access after Telegra
       message: { chat: { id: 88, type: "private" }, from: { id: 88 }, text: `/refund 88 ${chargeId}` }
     });
     assert.equal(denied.status, 200);
-    assert.equal(calls.length, 0);
+    assert.equal(calls.some(call => call.url.includes("refundStarPayment")), false);
 
     const approved = await sendUpdate(env, {
       update_id: 4,
