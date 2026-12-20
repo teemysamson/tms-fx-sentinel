@@ -568,7 +568,7 @@ async function handleSuccessfulStarsPayment(env, message) {
       telegramPaymentChargeId: payment.telegram_payment_charge_id,
       providerPaymentChargeId: payment.provider_payment_charge_id || null,
       telegramUserId: String(telegramUserId), chatId: String(chatId),
-      plan: order.plan, stars: order.stars,
+      plan: order.plan, stars: order.stars, days: order.days,
       paidAt: new Date(now).toISOString(),
       expiresAt: new Date(existingExpiry + order.days * 86400000).toISOString(),
       status: "paid"
@@ -610,6 +610,73 @@ async function requirePremium(env, chatId) {
   await reply(env, chatId,
     "⭐ This is a Premium feature. Use /plans to view subscriptions. Basic prices, news and the economic calendar remain free.");
   return false;
+}
+
+async function rebuildSubscriptionAfterRefund(env, chatId) {
+  const charges = [];
+  let cursor;
+  do {
+    const page = await env.ALERTS.list({ prefix: "stars:charge:", limit: 1000, ...(cursor ? { cursor } : {}) });
+    for (const key of page.keys || []) {
+      const raw = await getKV(env, key.name);
+      if (!raw) continue;
+      try {
+        const charge = JSON.parse(raw);
+        if (String(charge.chatId) === String(chatId) && charge.status === "paid") charges.push(charge);
+      } catch { console.error("Invalid Stars charge record:", key.name); }
+    }
+    cursor = page.list_complete ? null : page.cursor;
+  } while (cursor);
+
+  charges.sort((a, b) => Date.parse(a.paidAt) - Date.parse(b.paidAt));
+  let expiry = 0;
+  let startedAt = null;
+  let latest = null;
+  for (const charge of charges) {
+    const paidAt = Date.parse(charge.paidAt);
+    const days = Number(charge.days) || STARS_PLANS[charge.plan]?.days;
+    if (!Number.isFinite(paidAt) || !Number.isFinite(days) || days <= 0) continue;
+    expiry = Math.max(expiry, paidAt) + days * 86400000;
+    startedAt ||= charge.paidAt;
+    latest = charge;
+  }
+  const user = await getUser(env, chatId) || {};
+  if (latest && expiry > Date.now()) {
+    user.subscription = {
+      plan: latest.plan, status: "active", startedAt,
+      expiresAt: new Date(expiry).toISOString(),
+      lastChargeId: latest.telegramPaymentChargeId
+    };
+  } else {
+    delete user.subscription;
+  }
+  await saveUser(env, chatId, user);
+}
+
+async function refundStarsPayment(env, telegramUserId, chargeId) {
+  if (!/^\\d+$/.test(String(telegramUserId)) || !String(chargeId || "").trim()) {
+    throw new Error("Usage: /refund <telegram_user_id> <telegram_payment_charge_id>");
+  }
+  const key = `stars:charge:${chargeId}`;
+  const raw = await getKV(env, key);
+  if (!raw) throw new Error("Stars charge record was not found.");
+  const charge = JSON.parse(raw);
+  if (String(charge.telegramUserId) !== String(telegramUserId)) {
+    throw new Error("The Telegram user ID does not match this charge.");
+  }
+  if (charge.status !== "paid") {
+    throw new Error(`This charge cannot be refunded from its current status: ${charge.status || "unknown"}.`);
+  }
+  const result = await telegramCall(env.TELEGRAM_BOT_TOKEN, "refundStarPayment", {
+    user_id: Number(telegramUserId),
+    telegram_payment_charge_id: chargeId
+  });
+  if (!result?.ok) throw new Error("Telegram did not confirm the Stars refund.");
+  charge.status = "refunded";
+  charge.refundedAt = new Date().toISOString();
+  await putKV(env, key, JSON.stringify(charge));
+  await rebuildSubscriptionAfterRefund(env, charge.chatId);
+  return "✅ Telegram confirmed the Stars refund and the customer's remaining premium time has been recalculated.";
 }
 
 
@@ -2251,6 +2318,17 @@ async function handleCommand(env, update) {
       return createStarsInvoice(env, chatId, message.from?.id ?? chatId, plan);
     }
     if (command === "/myplan") return reply(env, chatId, subscriptionStatusText(await getUser(env, chatId)));
+    if (command === "/mytelegramid") {
+      return reply(env, chatId, `Your Telegram user ID: ${message.from?.id ?? "unavailable"}\\nUse this numeric ID as ADMIN_CHAT_ID in the Worker settings.`);
+    }
+    if (command === "/refund") {
+      if (!env.ADMIN_CHAT_ID || String(chatId) !== String(env.ADMIN_CHAT_ID)) {
+        return reply(env, chatId, "⛔ This command is restricted to the configured bot owner.");
+      }
+      const telegramUserId = parts[1];
+      const chargeId = parts[2];
+      return reply(env, chatId, await refundStarsPayment(env, telegramUserId, chargeId));
+    }
     if (command === "/paysupport") {
       const user = await getUser(env, chatId);
       const issue = message.text.trim().slice("/paysupport".length).trim();
@@ -2301,7 +2379,7 @@ async function handleCommand(env, update) {
         "/history — Archived candle coverage", "/status — Bot status",
         "/plans — Premium plans", "/terms — Subscription terms", "/agree — Accept terms",
         "/subscribe weekly|monthly — Buy Premium", "/myplan — Subscription status",
-        "/paysupport — Payment support", "/help — Commands"
+        "/paysupport — Payment support", "/mytelegramid — Show Telegram ID", "/help — Commands"
       ].join("\n"));
     }
     if (command === "/help") {
@@ -2311,7 +2389,7 @@ async function handleCommand(env, update) {
         "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
         "/backtest all", "/backtest status", "/signals", "/autonotify", "/signalnotify",
         "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status",
-        "/plans", "/terms", "/agree", "/subscribe weekly|monthly", "/myplan", "/paysupport"
+        "/plans", "/terms", "/agree", "/subscribe weekly|monthly", "/myplan", "/paysupport", "/mytelegramid"
       ].join("\n"));
     }
     if (command === "/market") return replyLong(env, chatId, await marketMessage(SYMBOLS));
