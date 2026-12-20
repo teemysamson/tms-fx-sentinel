@@ -2116,8 +2116,11 @@ async function handleCommand(env, update) {
         : done === SYMBOLS.length ? "finalizing" : job.status || "unknown";
       return reply(env, chatId, [
         "📊 BACKTEST JOB STATUS",
-        `Job ${job.jobId}: ${displayStatus} — ${done}/${SYMBOLS.length} instruments`
-      ].join("\n"));
+        `Job ${job.jobId}: ${displayStatus} — ${done}/${SYMBOLS.length} instruments`,
+        job.currentSymbol ? `Currently processing: ${job.currentSymbol}` : "",
+        job.lastCompletedSymbol ? `Last completed: ${job.lastCompletedSymbol}` : "",
+        job.updatedAt ? `Last update: ${formatTime(job.updatedAt)}` : ""
+      ].filter(Boolean).join("\n"));
     }
     if (command === "/backtest") {
       if (argument === "ALL") {
