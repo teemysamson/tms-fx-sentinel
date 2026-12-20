@@ -2253,13 +2253,32 @@ async function handleCommand(env, update) {
     if (command === "/myplan") return reply(env, chatId, subscriptionStatusText(await getUser(env, chatId)));
     if (command === "/paysupport") {
       const user = await getUser(env, chatId);
-      return reply(env, chatId, [
-        "💬 TMS FX SENTINEL PAYMENT SUPPORT",
-        "Please send the issue you experienced, the plan purchased, and the approximate payment date.",
-        "Your Telegram Stars charge reference is stored after successful payment for verification and refund review.",
-        "Do not send passwords, login codes, wallet seed phrases or private keys.",
-        user?.subscription ? `Current plan status: ${subscriptionStatusText(user)}` : "No subscription is currently recorded."
-      ].join("\n"));
+      const issue = message.text.trim().slice("/paysupport".length).trim();
+      if (!issue) {
+        return reply(env, chatId, [
+          "💬 TMS FX SENTINEL PAYMENT SUPPORT",
+          "Send /paysupport followed by a short description of your payment issue.",
+          "Your Telegram Stars charge reference is stored after successful payment for verification and refund review.",
+          "Do not send passwords, login codes, wallet seed phrases or private keys.",
+          "In-bot support forwarding requires the owner to configure ADMIN_CHAT_ID."
+        ].join("\n"));
+      }
+      if (!env.ADMIN_CHAT_ID) {
+        return reply(env, chatId, "Payment support forwarding is not configured yet. Please contact the TMS FX SENTINEL owner through the official channel where you received the bot. Your payment record remains stored for verification.");
+      }
+      const chargeId = user?.subscription?.lastChargeId;
+      const chargeRaw = chargeId ? await getKV(env, `stars:charge:${chargeId}`) : null;
+      await reply(env, env.ADMIN_CHAT_ID, [
+        "🆘 TMS FX SENTINEL PAYMENT SUPPORT REQUEST",
+        `Chat ID: ${chatId}`,
+        `Telegram username: @${message.from?.username || "not provided"}`,
+        `Latest charge: ${chargeId || "not recorded"}`,
+        chargeRaw ? `Charge record: ${chargeRaw}` : "",
+        "",
+        "Issue:",
+        issue.slice(0, 2500)
+      ].filter(Boolean).join("\n"));
+      return reply(env, chatId, "✅ Your payment support request has been forwarded to the bot owner.");
     }
     if (command === "/start") {
       const user = await getUser(env, chatId) || {};
