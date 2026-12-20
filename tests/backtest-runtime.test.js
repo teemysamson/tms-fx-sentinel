@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { minimumKvExpirationTtl, rotatingSymbols } from "../src/backtest-runtime.js";
+import { isBacktestJobActive, minimumKvExpirationTtl, rotatingSymbols } from "../src/backtest-runtime.js";
 
 test("short KV locks still use Cloudflare's 60-second minimum expiry", () => {
   assert.equal(minimumKvExpirationTtl(5), 60);
@@ -23,3 +23,12 @@ test("scheduled symbol batches rotate without losing or duplicating symbols", ()
   assert.deepEqual(rotatingSymbols(symbols, 6, 4), ["AUDUSD", "NZDUSD", "XAUUSD", "EURUSD"]);
 });
 
+
+test("active backtest jobs are recognized for duplicate prevention", () => {
+  assert.equal(isBacktestJobActive({ status: "queued" }), true);
+  assert.equal(isBacktestJobActive({ status: "running" }), true);
+  assert.equal(isBacktestJobActive({ status: "completed" }), false);
+  assert.equal(isBacktestJobActive({ status: "failed" }), false);
+  assert.equal(isBacktestJobActive({ status: "running", finalSent: true }), false);
+  assert.equal(isBacktestJobActive(null), false);
+});
