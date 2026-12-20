@@ -2376,7 +2376,7 @@ async function handleCommand(env, update) {
         "/history — Archived candle coverage", "/status — Bot status",
         "/plans — Premium plans", "/terms — Subscription terms", "/agree — Accept terms",
         "/subscribe weekly|monthly — Buy Premium", "/myplan — Subscription status",
-        "/paysupport — Payment support", "/mytelegramid — Show Telegram ID", "/help — Commands"
+        "/paysupport — Payment support", "/mytelegramid — Show Telegram ID", "/refund — Owner-only Stars refund", "/help — Commands"
       ].join("\n"));
     }
     if (command === "/help") {
@@ -2386,7 +2386,7 @@ async function handleCommand(env, update) {
         "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
         "/backtest all", "/backtest status", "/signals", "/autonotify", "/signalnotify",
         "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status",
-        "/plans", "/terms", "/agree", "/subscribe weekly|monthly", "/myplan", "/paysupport", "/mytelegramid"
+        "/plans", "/terms", "/agree", "/subscribe weekly|monthly", "/myplan", "/paysupport", "/mytelegramid", "/refund <telegram_user_id> <charge_id>"
       ].join("\n"));
     }
     if (command === "/market") return replyLong(env, chatId, await marketMessage(SYMBOLS));
