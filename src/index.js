@@ -515,7 +515,6 @@ async function handlePreCheckout(env, query) {
     const raw = payload ? await getKV(env, `stars:order:${payload}`) : null;
     const order = raw ? JSON.parse(raw) : null;
     ok = !!order && order.status === "pending" &&
-      order.currency !== "INVALID" &&
       String(query.from?.id) === order.telegramUserId &&
       query.currency === "XTR" &&
       Number(query.total_amount) === order.stars;
@@ -551,29 +550,46 @@ async function handleSuccessfulStarsPayment(env, message) {
     throw new Error("Successful Stars payment did not match its pending order.");
   }
   const chargeKey = `stars:charge:${payment.telegram_payment_charge_id}`;
-  if (await getKV(env, chargeKey)) return;
-  const user = await getUser(env, chatId) || {};
+  const existingChargeRaw = await getKV(env, chargeKey);
   const now = Date.now();
-  const existingExpiry = activeSubscription(user, now)
-    ? Date.parse(user.subscription.expiresAt) : now;
-  const expiresAt = new Date(existingExpiry + order.days * 86400000).toISOString();
-  const charge = {
-    telegramPaymentChargeId: payment.telegram_payment_charge_id,
-    providerPaymentChargeId: payment.provider_payment_charge_id || null,
-    telegramUserId: String(telegramUserId), chatId: String(chatId),
-    plan: order.plan, stars: order.stars,
-    paidAt: new Date(now).toISOString(), expiresAt, status: "paid"
-  };
-  // Persist the charge first so Telegram retries cannot silently create a second
-  // ledger entry. KV is eventually consistent, so this is idempotent best-effort.
-  await putKV(env, chargeKey, JSON.stringify(charge));
+  let charge;
+  if (existingChargeRaw) {
+    charge = JSON.parse(existingChargeRaw);
+    if (String(charge.chatId) !== String(chatId) ||
+        String(charge.telegramUserId) !== String(telegramUserId) ||
+        Number(charge.stars) !== Number(order.stars)) {
+      throw new Error("Stored Stars charge does not match this payment update.");
+    }
+  } else {
+    const userBeforePayment = await getUser(env, chatId) || {};
+    const existingExpiry = activeSubscription(userBeforePayment, now)
+      ? Date.parse(userBeforePayment.subscription.expiresAt) : now;
+    charge = {
+      telegramPaymentChargeId: payment.telegram_payment_charge_id,
+      providerPaymentChargeId: payment.provider_payment_charge_id || null,
+      telegramUserId: String(telegramUserId), chatId: String(chatId),
+      plan: order.plan, stars: order.stars,
+      paidAt: new Date(now).toISOString(),
+      expiresAt: new Date(existingExpiry + order.days * 86400000).toISOString(),
+      status: "paid"
+    };
+    // Save the charge first. If a retry follows a partial failure, its original
+    // expiry is reused rather than extending access a second time.
+    await putKV(env, chargeKey, JSON.stringify(charge));
+  }
+  const user = await getUser(env, chatId) || {};
   user.chatId = String(chatId);
-  user.subscription = {
-    plan: order.plan, status: "active", startedAt: user.subscription?.startedAt && activeSubscription(user, now)
-      ? user.subscription.startedAt : charge.paidAt,
-    expiresAt, lastChargeId: payment.telegram_payment_charge_id
-  };
-  await saveUser(env, chatId, user);
+  const currentExpiry = Date.parse(user.subscription?.expiresAt || "");
+  if (!Number.isFinite(currentExpiry) || currentExpiry < Date.parse(charge.expiresAt)) {
+    user.subscription = {
+      plan: charge.plan, status: "active",
+      startedAt: activeSubscription(user, now) && user.subscription?.startedAt
+        ? user.subscription.startedAt : charge.paidAt,
+      expiresAt: charge.expiresAt,
+      lastChargeId: payment.telegram_payment_charge_id
+    };
+    await saveUser(env, chatId, user);
+  }
   order.status = "paid";
   order.paidAt = charge.paidAt;
   order.telegramPaymentChargeId = payment.telegram_payment_charge_id;
@@ -582,7 +598,7 @@ async function handleSuccessfulStarsPayment(env, message) {
     "🎉 PAYMENT CONFIRMED — PREMIUM ACTIVATED",
     `Plan: ${STARS_PLANS[order.plan].label}`,
     `Paid: ${order.stars} Telegram Stars`,
-    `Premium access until: ${formatTime(expiresAt)}`,
+    `Premium access until: ${formatTime(charge.expiresAt)}`,
     "",
     "Use /myplan to check your subscription. Thank you for supporting TMS FX SENTINEL!"
   ].join("\n"));
