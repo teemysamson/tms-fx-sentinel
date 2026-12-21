@@ -2550,7 +2550,10 @@ async function handleCommand(env, update) {
         ? events.slice(0, 10).map(calendarMessage).join("\n\n──────────\n\n")
         : "No high-impact events available.");
     }
-    if (command === "/history") return replyLong(env, chatId, await historyArchiveStatus(env));
+    if (command === "/history") {
+      if (!(await isPrivilegedUser(env, message.from?.id))) return reply(env, chatId, "⛔ Historical archive diagnostics are restricted to the owner and authorized sub-owners.");
+      return replyLong(env, chatId, await historyArchiveStatus(env));
+    }
     if (command === "/analyze") {
       if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       const report = await analyzeMarketReport(argument || "XAUUSD");
@@ -2561,7 +2564,7 @@ async function handleCommand(env, update) {
       return sendFullMarketScan(env, chatId);
     }
     if (command === "/backtest" && argument === "STATUS") {
-      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
+      if (!(await isPrivilegedUser(env, message.from?.id))) return reply(env, chatId, "⛔ Backtesting is an internal tool, available only to the main owner and authorized sub-owners.");
       const jobId = await getKV(env, `backtest-latest:${chatId}`);
       if (!jobId) return reply(env, chatId, "No recent backtest job found for this chat.");
       const raw = await getKV(env, `backtest-job:${jobId}`);
@@ -2582,7 +2585,7 @@ async function handleCommand(env, update) {
       ].filter(Boolean).join("\n"));
     }
     if (command === "/backtest") {
-      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
+      if (!(await isPrivilegedUser(env, message.from?.id))) return reply(env, chatId, "⛔ Backtesting is an internal tool, available only to the main owner and authorized sub-owners.");
       if (argument === "ALL") {
         return reply(env, chatId, await enqueueBacktestAll(env, chatId, update.update_id));
       }
