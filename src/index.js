@@ -2404,6 +2404,40 @@ async function handleCommand(env, update) {
       }
       return reply(env, chatId, response.join("\n"));
     }
+    if (command === "/subowners" || command === "/subowner") {
+      if (!isBotOwner(env, message.from?.id) || message.chat?.type !== "private") {
+        return reply(env, chatId, "⛔ Only the main owner can manage sub-owners, in a private chat.");
+      }
+      if (command === "/subowners" || parts.length === 1) {
+        const ids = await getSubOwnerIds(env);
+        return reply(env, chatId, [
+          "🛡️ TMS FX SENTINEL — SUB-OWNERS",
+          `Slots used: ${ids.length}/5`,
+          ids.length ? ids.map((id, i) => `${i + 1}. ${id}`).join("\n") : "No sub-owners added yet.",
+          "",
+          "Add: /subowner add TELEGRAM_ID",
+          "Remove: /subowner remove TELEGRAM_ID",
+          "Only you, the main owner, can change this list."
+        ].join("\n"));
+      }
+      const action = (parts[1] || "").toLowerCase();
+      const targetId = parts[2] || "";
+      if (!["add", "remove"].includes(action) || !/^\\d{5,20}$/.test(targetId)) {
+        return reply(env, chatId, "Usage: /subowner add TELEGRAM_ID or /subowner remove TELEGRAM_ID");
+      }
+      if (String(targetId) === String(env.ADMIN_CHAT_ID)) return reply(env, chatId, "That ID is already the main owner.");
+      const ids = await getSubOwnerIds(env);
+      if (action === "add") {
+        if (ids.includes(targetId)) return reply(env, chatId, "That Telegram account is already a sub-owner.");
+        if (ids.length >= 5) return reply(env, chatId, "The sub-owner limit is 5. Remove one before adding another.");
+        ids.push(targetId);
+        await putKV(env, "subowners:v1", JSON.stringify(ids));
+        return reply(env, chatId, `✅ Sub-owner added: ${targetId}\nThey now have privileged access. Only you can manage this list.`);
+      }
+      if (!ids.includes(targetId)) return reply(env, chatId, "That Telegram account is not on the sub-owner list.");
+      await putKV(env, "subowners:v1", JSON.stringify(ids.filter(id => id !== targetId)));
+      return reply(env, chatId, `✅ Sub-owner removed: ${targetId}\nTheir privileged access has been revoked.`);
+    }
     if (command === "/refund") {
       const requesterId = message.from?.id;
       if (message.chat?.type !== "private" || !env.ADMIN_CHAT_ID ||
