@@ -2503,6 +2503,7 @@ async function handleCommand(env, update) {
         "/paysupport — Payment support", "/mytelegramid — Show Telegram ID",
         "/help — Customer commands"
       ];
+      if (privileged) commands.splice(2, 1);
       if (owner) commands.push(
         "", "👑 OWNER CONTROLS",
         "/backtest XAUUSD|all|status — Backtesting",
