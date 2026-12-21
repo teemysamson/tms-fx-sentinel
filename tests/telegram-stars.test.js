@@ -418,8 +418,9 @@ test("configured owner bypasses premium gating and receives unrestricted owner s
   }
 });
 
-test("ordinary customer remains subject to premium gating", async () => {
-  const env = makeEnv(new MemoryKV());
+test("ordinary customer must subscribe after the seven-day trial expires", async () => {
+  const expiredUser = { chatId: "9245849037", trialStartedAt: "2026-01-01T00:00:00.000Z", trialExpiresAt: "2026-01-08T00:00:00.000Z" };
+  const env = makeEnv(new MemoryKV({ "user:9245849037": JSON.stringify(expiredUser) }));
   env.ADMIN_CHAT_ID = "6248970819";
   const originalFetch = globalThis.fetch;
   const calls = [];
