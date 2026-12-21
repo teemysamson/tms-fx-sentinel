@@ -379,3 +379,64 @@ test("weekly and monthly subscription commands create correctly priced Telegram 
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("configured owner bypasses premium gating and receives unrestricted owner status", async () => {
+  const env = makeEnv(new MemoryKV());
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 40,
+      message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/backtest status" }
+    });
+    await sendUpdate(env, {
+      update_id: 41,
+      message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/plans" }
+    });
+    await sendUpdate(env, {
+      update_id: 42,
+      message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/myplan" }
+    });
+    await sendUpdate(env, {
+      update_id: 43,
+      message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/subscribe weekly" }
+    });
+    const messages = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    assert.ok(messages.some(text => /No recent backtest job found/.test(text)), "owner passed the premium gate and reached backtest status");
+    assert.ok(messages.some(text => /OWNER ACCESS/.test(text) && /UNRESTRICTED/.test(text)), "owner plan/status shows admin access");
+    assert.ok(messages.some(text => /do not need to subscribe/.test(text)), "owner is told subscription is not required");
+    assert.equal(messages.some(text => /Premium feature/.test(text)), false);
+    assert.equal(calls.some(call => call.url.includes("/sendInvoice")), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("ordinary customer remains subject to premium gating", async () => {
+  const env = makeEnv(new MemoryKV());
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 44,
+      message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/backtest status" }
+    });
+    const messages = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /Premium feature/);
+    assert.equal(messages.some(text => /OWNER ACCESS/.test(text)), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
