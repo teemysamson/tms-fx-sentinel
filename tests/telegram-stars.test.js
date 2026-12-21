@@ -440,3 +440,78 @@ test("ordinary customer remains subject to premium gating", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("main owner can manage up to five sub-owners and customers cannot manage them", async () => {
+  const kv = new MemoryKV();
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, { update_id: 80, message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/subowner add 123456789" } });
+    assert.deepEqual(JSON.parse(await kv.get("subowners:v1")), ["123456789"]);
+    await sendUpdate(env, { update_id: 81, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/subowner add 987654321" } });
+    assert.deepEqual(JSON.parse(await kv.get("subowners:v1")), ["123456789"]);
+    const texts = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    assert.ok(texts.some(text => /Sub-owner added: 123456789/.test(text)));
+    assert.ok(texts.some(text => /Only the main owner can manage sub-owners/.test(text)));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("customer gets a seven-day free trial and backtesting stays hidden and blocked", async () => {
+  const kv = new MemoryKV();
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, { update_id: 82, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/start" } });
+    const user = JSON.parse(await kv.get("user:9245849037"));
+    assert.ok(Date.parse(user.trialExpiresAt) - Date.parse(user.trialStartedAt) >= 7 * 86400000 - 1000);
+    await sendUpdate(env, { update_id: 83, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/help" } });
+    await sendUpdate(env, { update_id: 84, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/backtest all" } });
+    await sendUpdate(env, { update_id: 85, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/subscribe weekly" } });
+    const texts = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    const help = texts.find(text => text.includes("CUSTOMER COMMANDS"));
+    assert.ok(help);
+    assert.equal(help.includes("/backtest"), false);
+    assert.ok(texts.some(text => /Backtesting is an internal tool/.test(text)));
+    assert.ok(texts.some(text => /7-day free trial is active/.test(text)));
+    assert.equal(calls.some(call => call.url.includes("/sendInvoice")), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("sub-owner has privileged access but cannot change the sub-owner list", async () => {
+  const kv = new MemoryKV({ "subowners:v1": JSON.stringify(["123456789"]) });
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, { update_id: 86, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/backtest status" } });
+    await sendUpdate(env, { update_id: 87, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/subowner add 222222222" } });
+    assert.deepEqual(JSON.parse(await kv.get("subowners:v1")), ["123456789"]);
+    const texts = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    assert.ok(texts.some(text => /No recent backtest job found/.test(text)));
+    assert.ok(texts.some(text => /Only the main owner can manage sub-owners/.test(text)));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
