@@ -2373,6 +2373,7 @@ async function handleCommand(env, update) {
       const chargeRaw = chargeId ? await getKV(env, `stars:charge:${chargeId}`) : null;
       await reply(env, env.ADMIN_CHAT_ID, [
         "🆘 TMS FX SENTINEL PAYMENT SUPPORT REQUEST",
+        `Telegram user ID: ${message.from?.id ?? chatId}`,
         `Chat ID: ${chatId}`,
         `Telegram username: @${message.from?.username || "not provided"}`,
         `Latest charge: ${chargeId || "not recorded"}`,
