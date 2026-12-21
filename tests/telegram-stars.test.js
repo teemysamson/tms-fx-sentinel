@@ -431,16 +431,16 @@ test("ordinary customer must subscribe after the seven-day trial expires", async
   try {
     await sendUpdate(env, {
       update_id: 44,
-      message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/backtest status" }
+      message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/analyze XAUUSD" }
     });
     const messages = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
     assert.equal(messages.length, 1);
-    assert.match(messages[0], /Premium feature/);
+    assert.match(messages[0], /7-day free trial has ended/);
     assert.equal(messages.some(text => /OWNER ACCESS/.test(text)), false);
   } finally {
     globalThis.fetch = originalFetch;
   }
-});
+});;
 
 
 test("main owner can manage up to five sub-owners and customers cannot manage them", async () => {
