@@ -600,17 +600,57 @@ async function handleSuccessfulStarsPayment(env, message) {
 }
 
 function isBotOwner(env, telegramUserId) {
-  return !!env.ADMIN_CHAT_ID && telegramUserId != null &&
-    String(telegramUserId) === String(env.ADMIN_CHAT_ID);
+  return !!env.ADMIN_CHAT_ID && telegramUserId != null && String(telegramUserId) === String(env.ADMIN_CHAT_ID);
+}
+
+async function getSubOwnerIds(env) {
+  const raw = await getKV(env, "subowners:v1");
+  if (!raw) return [];
+  try {
+    const ids = JSON.parse(raw);
+    return Array.isArray(ids) ? [...new Set(ids.map(String).filter(id => /^\\d+$/.test(id)))].slice(0, 5) : [];
+  } catch { console.error("Invalid sub-owner list in KV."); return []; }
+}
+
+async function isSubOwner(env, telegramUserId) {
+  if (telegramUserId == null || isBotOwner(env, telegramUserId)) return false;
+  return (await getSubOwnerIds(env)).includes(String(telegramUserId));
+}
+
+async function isPrivilegedUser(env, telegramUserId) {
+  return isBotOwner(env, telegramUserId) || await isSubOwner(env, telegramUserId);
+}
+
+function trialIsActive(user, now = Date.now()) {
+  const expiry = Date.parse(user?.trialExpiresAt || "");
+  return Number.isFinite(expiry) && expiry > now;
+}
+
+async function ensureFreeTrial(env, chatId) {
+  const user = await getUser(env, chatId) || {};
+  if (!user.trialStartedAt) {
+    const started = Date.now();
+    user.trialStartedAt = new Date(started).toISOString();
+    user.trialExpiresAt = new Date(started + 7 * 86400000).toISOString();
+    await saveUser(env, chatId, user);
+  }
+  return user;
+}
+
+function trialStatusText(user) {
+  if (trialIsActive(user)) {
+    const days = Math.max(1, Math.ceil((Date.parse(user.trialExpiresAt) - Date.now()) / 86400000));
+    return ["🎁 TMS FX SENTINEL — FREE TRIAL", "Status: ACTIVE", `Trial ends: ${formatTime(user.trialExpiresAt)}`, `Days remaining: ${days}`, "All customer analysis features are free during your 7-day trial.", "No payment is needed until the trial ends."].join("\\n");
+  }
+  if (user?.trialExpiresAt) return "Your 7-day free trial has ended. Use /plans to choose a Premium subscription.";
+  return subscriptionStatusText(user);
 }
 
 async function requirePremium(env, chatId, telegramUserId = chatId) {
-  // The configured owner has full administrative access and never needs a paid plan.
-  if (isBotOwner(env, telegramUserId)) return true;
-  const user = await getUser(env, chatId);
-  if (activeSubscription(user)) return true;
-  await reply(env, chatId,
-    "⭐ This is a Premium feature. Use /plans to view subscriptions. Basic prices, news and the economic calendar remain free.");
+  if (await isPrivilegedUser(env, telegramUserId)) return true;
+  const user = await ensureFreeTrial(env, chatId);
+  if (trialIsActive(user) || activeSubscription(user)) return true;
+  await reply(env, chatId, "🎁 Your 7-day free trial has ended. Use /plans to activate Premium. Basic prices, general news and the economic calendar remain free.");
   return false;
 }
 
