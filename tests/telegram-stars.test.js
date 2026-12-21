@@ -279,7 +279,7 @@ test("owner /mytelegramid includes the admin setup instruction on a separate lin
       message: { chat: { id: 999, type: "private" }, from: { id: 999 }, text: "/mytelegramid" }
     });
     const sent = calls.find(call => call.url.includes("/sendMessage"));
-    assert.deepEqual(sent.body.text.split("\\n"), [
+    assert.deepEqual(sent.body.text.split("\n"), [
       "Your Telegram user ID: 999",
       "Use this numeric ID as ADMIN_CHAT_ID in the Worker settings."
     ]);
