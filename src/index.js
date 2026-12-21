@@ -608,7 +608,7 @@ async function getSubOwnerIds(env) {
   if (!raw) return [];
   try {
     const ids = JSON.parse(raw);
-    return Array.isArray(ids) ? [...new Set(ids.map(String).filter(id => /^\\d+$/.test(id)))].slice(0, 5) : [];
+    return Array.isArray(ids) ? [...new Set(ids.map(String).filter(id => /^\d+$/.test(id)))].slice(0, 5) : [];
   } catch { console.error("Invalid sub-owner list in KV."); return []; }
 }
 
@@ -640,7 +640,7 @@ async function ensureFreeTrial(env, chatId) {
 function trialStatusText(user) {
   if (trialIsActive(user)) {
     const days = Math.max(1, Math.ceil((Date.parse(user.trialExpiresAt) - Date.now()) / 86400000));
-    return ["🎁 TMS FX SENTINEL — FREE TRIAL", "Status: ACTIVE", `Trial ends: ${formatTime(user.trialExpiresAt)}`, `Days remaining: ${days}`, "All customer analysis features are free during your 7-day trial.", "No payment is needed until the trial ends."].join("\\n");
+    return ["🎁 TMS FX SENTINEL — FREE TRIAL", "Status: ACTIVE", `Trial ends: ${formatTime(user.trialExpiresAt)}`, `Days remaining: ${days}`, "All customer analysis features are free during your 7-day trial.", "No payment is needed until the trial ends."].join("\n");
   }
   if (user?.trialExpiresAt) return "Your 7-day free trial has ended. Use /plans to choose a Premium subscription.";
   return subscriptionStatusText(user);
@@ -2422,7 +2422,7 @@ async function handleCommand(env, update) {
       }
       const action = (parts[1] || "").toLowerCase();
       const targetId = parts[2] || "";
-      if (!["add", "remove"].includes(action) || !/^\\d{5,20}$/.test(targetId)) {
+      if (!["add", "remove"].includes(action) || !/^\d{5,20}$/.test(targetId)) {
         return reply(env, chatId, "Usage: /subowner add TELEGRAM_ID or /subowner remove TELEGRAM_ID");
       }
       if (String(targetId) === String(env.ADMIN_CHAT_ID)) return reply(env, chatId, "That ID is already the main owner.");
@@ -2514,7 +2514,7 @@ async function handleCommand(env, update) {
         "", "🛡️ SUB-OWNER CONTROLS",
         "/backtest XAUUSD|all|status — Backtesting",
         "/history — Archived candle coverage");
-      return reply(env, chatId, commands.join("\\n"));
+      return reply(env, chatId, commands.join("\n"));
     }
     if (command === "/help") {
       const privileged = await isPrivilegedUser(env, message.from?.id);
@@ -2529,7 +2529,7 @@ async function handleCommand(env, update) {
       if (privileged) commands.push("/backtest XAUUSD|all|status", "/history");
       if (owner) commands.push("/subowners", "/subowner add ID|remove ID", "/refund <telegram_user_id> <charge_id>");
       if (!privileged) commands.push("/terms", "/agree", "/subscribe weekly|monthly");
-      return reply(env, chatId, commands.join("\\n"));
+      return reply(env, chatId, commands.join("\n"));
     }
     if (command === "/market") return replyLong(env, chatId, await marketMessage(SYMBOLS));
     if (command === "/gold") return reply(env, chatId, await marketMessage(["XAUUSD"]));
@@ -2635,7 +2635,8 @@ async function handleCommand(env, update) {
     }
     if (command === "/signals") {
       if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
-      return reply(env, chatId, [
+      const privileged = await isPrivilegedUser(env, message.from?.id);
+      const signalLines = [
         "📊 TMS SENTINEL STRATEGY ENGINE", "",
         `Engine version: ${STRATEGY_VERSION}`,
         "Strategy: ICT / SMC-inspired confluence",
@@ -2647,14 +2648,16 @@ async function handleCommand(env, update) {
         `Risk: 20-${CONFIG.maxStopPips} pips | TP1 minimum: ${CONFIG.minTP1Pips} pips`,
         "TP2: nearest confirmed H1 swing beyond TP1",
         "Completed candles only",
-        "Backtest requires a fresh retest on the evaluated candle",
-        "Historical trading costs: Not included",
-        "History is limited to the provider's rolling candle window",
-        "Backtest reports data gaps and avoids patterns across missing candles",
         "Automatic technical alerts: Opt-in with /signalnotify",
         "Status: Experimental",
         "No automated orders are placed."
-      ].join("\n"));
+      ];
+      if (privileged) signalLines.splice(13, 0,
+        "Backtest requires a fresh retest on the evaluated candle",
+        "Historical trading costs: Not included",
+        "History is limited to the provider's rolling candle window",
+        "Backtest reports data gaps and avoids patterns across missing candles");
+      return reply(env, chatId, signalLines.join("\n"));
     }
     if (command === "/status") {
       return reply(env, chatId, [
@@ -2662,7 +2665,7 @@ async function handleCommand(env, update) {
         `Engine: ${STRATEGY_VERSION}`,
         "Market data: Biquote API", "News monitoring: Gold, seven FX pairs and BTCUSD (provider-dependent)",
         "Economic calendar: Available", "Strategy: ICT / SMC-inspired",
-        "Technical analysis: Experimental", "Historical backtesting: Available",
+        "Technical analysis: Experimental", ...(await isPrivilegedUser(env, message.from?.id) ? ["Historical backtesting: Available"] : []),
         "Automatic technical alerts: User opt-in", "Automated orders: DISABLED",
         "Timezone: Nigeria (WAT)"
       ].join("\n"));
