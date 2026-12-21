@@ -599,7 +599,14 @@ async function handleSuccessfulStarsPayment(env, message) {
   ].join("\n"));
 }
 
-async function requirePremium(env, chatId) {
+function isBotOwner(env, telegramUserId) {
+  return !!env.ADMIN_CHAT_ID && telegramUserId != null &&
+    String(telegramUserId) === String(env.ADMIN_CHAT_ID);
+}
+
+async function requirePremium(env, chatId, telegramUserId = chatId) {
+  // The configured owner has full administrative access and never needs a paid plan.
+  if (isBotOwner(env, telegramUserId)) return true;
   const user = await getUser(env, chatId);
   if (activeSubscription(user)) return true;
   await reply(env, chatId,
@@ -2307,6 +2314,9 @@ async function handleCommand(env, update) {
 
   try {
     if (command === "/plans") {
+      if (isBotOwner(env, message.from?.id)) {
+        return reply(env, chatId, "👑 OWNER ACCESS\nYou have unrestricted access to all bot features. No subscription or payment is required.");
+      }
       return reply(env, chatId, [
         "⭐ TMS FX SENTINEL PREMIUM PLANS", "",
         "7 days — 400 Telegram Stars",
@@ -2327,6 +2337,9 @@ async function handleCommand(env, update) {
       return reply(env, chatId, "✅ Terms accepted. You can now purchase with /subscribe weekly or /subscribe monthly.");
     }
     if (command === "/subscribe") {
+      if (isBotOwner(env, message.from?.id)) {
+        return reply(env, chatId, "👑 You are the configured bot owner. All premium features are enabled for your account; you do not need to subscribe.");
+      }
       const plan = (parts[1] || "").toLowerCase();
       if (!STARS_PLANS[plan]) return reply(env, chatId, "Choose /subscribe weekly (400 Stars) or /subscribe monthly (1,250 Stars).");
       if (message.chat?.type && message.chat.type !== "private") {
@@ -2334,7 +2347,12 @@ async function handleCommand(env, update) {
       }
       return createStarsInvoice(env, chatId, message.from?.id ?? chatId, plan);
     }
-    if (command === "/myplan") return reply(env, chatId, subscriptionStatusText(await getUser(env, chatId)));
+    if (command === "/myplan") {
+      if (isBotOwner(env, message.from?.id)) {
+        return reply(env, chatId, "👑 OWNER ACCESS\nStatus: ACTIVE\nPremium features: UNRESTRICTED\nSubscription payment: NOT REQUIRED");
+      }
+      return reply(env, chatId, subscriptionStatusText(await getUser(env, chatId)));
+    }
     if (command === "/mytelegramid") {
       const telegramUserId = message.from?.id;
       const response = [`Your Telegram user ID: ${telegramUserId ?? "unavailable"}`];
@@ -2439,16 +2457,16 @@ async function handleCommand(env, update) {
     }
     if (command === "/history") return replyLong(env, chatId, await historyArchiveStatus(env));
     if (command === "/analyze") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       const report = await analyzeMarketReport(argument || "XAUUSD");
       return sendAnalysisReport(env, chatId, report);
     }
     if (command === "/scan") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       return sendFullMarketScan(env, chatId);
     }
     if (command === "/backtest" && argument === "STATUS") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       const jobId = await getKV(env, `backtest-latest:${chatId}`);
       if (!jobId) return reply(env, chatId, "No recent backtest job found for this chat.");
       const raw = await getKV(env, `backtest-job:${jobId}`);
@@ -2469,7 +2487,7 @@ async function handleCommand(env, update) {
       ].filter(Boolean).join("\n"));
     }
     if (command === "/backtest") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       if (argument === "ALL") {
         return reply(env, chatId, await enqueueBacktestAll(env, chatId, update.update_id));
       }
@@ -2484,7 +2502,7 @@ async function handleCommand(env, update) {
       return reply(env, chatId, await activateNotifications(env, chatId));
     }
     if (command === "/signalnotify") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       const user = await getUser(env, chatId) || {};
       user.chatId = String(chatId); user.technicalSignals = true; user.signalSeen ||= [];
       await saveUser(env, chatId, user);
@@ -2518,7 +2536,7 @@ async function handleCommand(env, update) {
       ].join("\n"));
     }
     if (command === "/signals") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       return reply(env, chatId, [
         "📊 TMS SENTINEL STRATEGY ENGINE", "",
         `Engine version: ${STRATEGY_VERSION}`,
