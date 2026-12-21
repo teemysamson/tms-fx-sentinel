@@ -2354,18 +2354,21 @@ async function handleCommand(env, update) {
 
   try {
     if (command === "/plans") {
-      if (isBotOwner(env, message.from?.id)) {
-        return reply(env, chatId, "👑 OWNER ACCESS\nYou have unrestricted access to all bot features. No subscription or payment is required.");
-      }
+      if (isBotOwner(env, message.from?.id)) return reply(env, chatId, "👑 OWNER ACCESS\nAll features enabled. No subscription or payment required.");
+      if (await isSubOwner(env, message.from?.id)) return reply(env, chatId, "🛡️ SUB-OWNER ACCESS\nPrivileged features enabled. No subscription required. Only the main owner can manage sub-owners.");
+      const user = await ensureFreeTrial(env, chatId);
       return reply(env, chatId, [
         "⭐ TMS FX SENTINEL PREMIUM PLANS", "",
+        "🎁 First 7 days: FREE full-feature customer trial",
+        "After the trial:",
         "7 days — 400 Telegram Stars",
         "30 days — 1,250 Telegram Stars",
         "",
-        "Premium: detailed analysis, full market scans, technical BUY/SELL alerts and historical backtesting.",
-        "Free: market prices, general news and economic calendar.",
+        "Premium: detailed analysis, full market scans and technical BUY/SELL alerts.",
+        "Free after trial: market prices, general news and economic calendar.",
         "Purchases are one-time; no automatic renewal.",
-        "Read /terms, send /agree, then /subscribe weekly or /subscribe monthly."
+        trialIsActive(user) ? `Your free trial ends: ${formatTime(user.trialExpiresAt)}` : "Your free trial has ended.",
+        "Read /terms, send /agree, then /subscribe weekly or /subscribe monthly after the trial."
       ].join("\n"));
     }
     if (command === "/terms") return replyLong(env, chatId, subscriptionTerms());
@@ -2377,9 +2380,9 @@ async function handleCommand(env, update) {
       return reply(env, chatId, "✅ Terms accepted. You can now purchase with /subscribe weekly or /subscribe monthly.");
     }
     if (command === "/subscribe") {
-      if (isBotOwner(env, message.from?.id)) {
-        return reply(env, chatId, "👑 You are the configured bot owner. All premium features are enabled for your account; you do not need to subscribe.");
-      }
+      if (await isPrivilegedUser(env, message.from?.id)) return reply(env, chatId, "👑 Your privileged account has full access. You do not need to subscribe.");
+      const user = await ensureFreeTrial(env, chatId);
+      if (trialIsActive(user)) return reply(env, chatId, `🎁 Your 7-day free trial is active until ${formatTime(user.trialExpiresAt)}. No payment is needed now; you can subscribe after it ends.`);
       const plan = (parts[1] || "").toLowerCase();
       if (!STARS_PLANS[plan]) return reply(env, chatId, "Choose /subscribe weekly (400 Stars) or /subscribe monthly (1,250 Stars).");
       if (message.chat?.type && message.chat.type !== "private") {
@@ -2388,10 +2391,9 @@ async function handleCommand(env, update) {
       return createStarsInvoice(env, chatId, message.from?.id ?? chatId, plan);
     }
     if (command === "/myplan") {
-      if (isBotOwner(env, message.from?.id)) {
-        return reply(env, chatId, "👑 OWNER ACCESS\nStatus: ACTIVE\nPremium features: UNRESTRICTED\nSubscription payment: NOT REQUIRED");
-      }
-      return reply(env, chatId, subscriptionStatusText(await getUser(env, chatId)));
+      if (isBotOwner(env, message.from?.id)) return reply(env, chatId, "👑 OWNER ACCESS\nStatus: ACTIVE\nPremium features: UNRESTRICTED\nSubscription payment: NOT REQUIRED");
+      if (await isSubOwner(env, message.from?.id)) return reply(env, chatId, "🛡️ SUB-OWNER ACCESS\nStatus: ACTIVE\nPremium/back-office features: ENABLED\nSub-owner management: MAIN OWNER ONLY");
+      return reply(env, chatId, trialStatusText(await ensureFreeTrial(env, chatId)));
     }
     if (command === "/mytelegramid") {
       const telegramUserId = message.from?.id;
