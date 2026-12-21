@@ -2479,38 +2479,57 @@ async function handleCommand(env, update) {
       return reply(env, chatId, "✅ Your payment support request has been forwarded to the bot owner.");
     }
     if (command === "/start") {
-      const user = await getUser(env, chatId) || {};
+      const user = await ensureFreeTrial(env, chatId);
       user.chatId = String(chatId);
       user.started = true;
       await saveUser(env, chatId, user);
-      return reply(env, chatId, [
+      const privileged = await isPrivilegedUser(env, message.from?.id);
+      const owner = isBotOwner(env, message.from?.id);
+      const commands = [
         "👋 WELCOME TO TMS FX SENTINEL", "",
+        "🎁 Your first 7 days are FREE — full customer analysis access.",
         "/market — All prices", "/gold — Gold price",
         "/forex — Forex prices", "/news — Gold, FX and BTC news",
         "/calendar — Economic calendar",
-        "/analyze XAUUSD — Analyse instrument",
+        "/analyze XAUUSD — Analyse an instrument",
         "/scan — Scan all eight instruments",
-        "/backtest XAUUSD — Backtest one instrument",
-        "/backtest all — Backtest all instruments",
-        "/backtest status — Check full-backtest progress",
-        "/signals — Strategy status", "/autonotify — News/calendar alerts",
-        "/signalnotify — Automatic BUY/SELL alerts", "/stopsignals — Stop technical alerts",
-        "/stopnotify — Stop news/calendar alerts", "/notifystatus — Alert status",
-        "/history — Archived candle coverage", "/status — Bot status",
-        "/plans — Premium plans", "/terms — Subscription terms", "/agree — Accept terms",
-        "/subscribe weekly|monthly — Buy Premium", "/myplan — Subscription status",
-        "/paysupport — Payment support", "/mytelegramid — Show Telegram ID", "/refund — Owner-only Stars refund", "/help — Commands"
-      ].join("\n"));
+        "/signals — Strategy overview",
+        "/autonotify — News/calendar alerts",
+        "/signalnotify — Automatic BUY/SELL alerts",
+        "/stopsignals — Stop technical alerts",
+        "/stopnotify — Stop news/calendar alerts",
+        "/notifystatus — Alert status", "/status — Bot status",
+        "/plans — Trial and Premium plans", "/myplan — Trial/subscription status",
+        "/paysupport — Payment support", "/mytelegramid — Show Telegram ID",
+        "/help — Customer commands"
+      ];
+      if (owner) commands.push(
+        "", "👑 OWNER CONTROLS",
+        "/backtest XAUUSD|all|status — Backtesting",
+        "/history — Archived candle coverage",
+        "/subowners — View sub-owners",
+        "/subowner add ID|remove ID — Manage up to 5 sub-owners",
+        "/refund — Stars refund");
+      else if (privileged) commands.push(
+        "", "🛡️ SUB-OWNER CONTROLS",
+        "/backtest XAUUSD|all|status — Backtesting",
+        "/history — Archived candle coverage");
+      return reply(env, chatId, commands.join("\\n"));
     }
     if (command === "/help") {
-      return reply(env, chatId, [
-        "📖 TMS FX SENTINEL COMMANDS", "",
-        "/market", "/gold", "/forex", "/news [XAUUSD|EURUSD|GBPUSD|USDJPY|USDCHF|USDCAD|AUDUSD|NZDUSD|BTCUSD]", "/calendar",
-        "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
-        "/backtest all", "/backtest status", "/signals", "/autonotify", "/signalnotify",
-        "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status",
-        "/plans", "/terms", "/agree", "/subscribe weekly|monthly", "/myplan", "/paysupport", "/mytelegramid", "/refund <telegram_user_id> <charge_id>"
-      ].join("\n"));
+      const privileged = await isPrivilegedUser(env, message.from?.id);
+      const owner = isBotOwner(env, message.from?.id);
+      const commands = [
+        "📖 TMS FX SENTINEL CUSTOMER COMMANDS", "",
+        "/market", "/gold", "/forex", "/news", "/calendar",
+        "/analyze XAUUSD", "/scan", "/signals", "/autonotify", "/signalnotify",
+        "/stopsignals", "/stopnotify", "/notifystatus", "/status",
+        "/plans", "/myplan", "/paysupport", "/mytelegramid"
+      ];
+      if (privileged) commands.push("/backtest XAUUSD|all|status", "/history");
+      if (owner) commands.push("/subowners", "/subowner add ID|remove ID", "/refund <telegram_user_id> <charge_id>");
+      if (!privileged) commands.push("/terms", "/agree", "/subscribe weekly|monthly");
+      return reply(env, chatId, commands.join("\\n"));
     }
     if (command === "/market") return replyLong(env, chatId, await marketMessage(SYMBOLS));
     if (command === "/gold") return reply(env, chatId, await marketMessage(["XAUUSD"]));
