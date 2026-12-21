@@ -345,7 +345,7 @@ test("customer /refund receives only the owner restriction and never a premium u
 
 test("weekly and monthly subscription commands create correctly priced Telegram Stars invoices", async () => {
   const kv = new MemoryKV({
-    "user:77": JSON.stringify({ chatId: "77", termsAcceptedAt: new Date().toISOString() })
+    "user:77": JSON.stringify({ chatId: "77", termsAcceptedAt: new Date().toISOString(), trialStartedAt: "2026-01-01T00:00:00.000Z", trialExpiresAt: "2026-01-08T00:00:00.000Z" })
   });
   const env = makeEnv(kv);
   const originalFetch = globalThis.fetch;
