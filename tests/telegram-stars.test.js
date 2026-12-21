@@ -239,3 +239,280 @@ test("monthly Stars payment activates thirty days and duplicate charge updates d
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("customer /mytelegramid shows only their own ID and no admin setup instructions", async () => {
+  const kv = new MemoryKV();
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "999";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 30,
+      message: { chat: { id: 77, type: "private" }, from: { id: 77 }, text: "/mytelegramid" }
+    });
+    const sent = calls.find(call => call.url.includes("/sendMessage"));
+    assert.equal(sent.body.text, "Your Telegram user ID: 77");
+    assert.equal(sent.body.text.includes("ADMIN_CHAT_ID"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("owner /mytelegramid includes the admin setup instruction on a separate line", async () => {
+  const env = makeEnv(new MemoryKV());
+  env.ADMIN_CHAT_ID = "999";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 31,
+      message: { chat: { id: 999, type: "private" }, from: { id: 999 }, text: "/mytelegramid" }
+    });
+    const sent = calls.find(call => call.url.includes("/sendMessage"));
+    assert.deepEqual(sent.body.text.split("\n"), [
+      "Your Telegram user ID: 999",
+      "Use this numeric ID as ADMIN_CHAT_ID in the Worker settings."
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("customer /paysupport forwards the issue to the owner and confirms delivery", async () => {
+  const env = makeEnv(new MemoryKV());
+  env.ADMIN_CHAT_ID = "999";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 32,
+      message: {
+        chat: { id: 77, type: "private" },
+        from: { id: 77, username: "test_customer" },
+        text: "/paysupport My Stars payment has not activated."
+      }
+    });
+    const messages = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body);
+    assert.equal(messages.length, 2);
+    const ownerMessage = messages.find(message => String(message.chat_id) === "999");
+    const customerMessage = messages.find(message => String(message.chat_id) === "77");
+    assert.ok(ownerMessage);
+    assert.match(ownerMessage.text, /Telegram user ID: 77/);
+    assert.match(ownerMessage.text, /My Stars payment has not activated\./);
+    assert.match(customerMessage.text, /forwarded to the bot owner/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("customer /refund receives only the owner restriction and never a premium upsell", async () => {
+  const env = makeEnv(new MemoryKV());
+  env.ADMIN_CHAT_ID = "999";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 33,
+      message: { chat: { id: 77, type: "private" }, from: { id: 77 }, text: "/refund" }
+    });
+    const messages = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0].text, /restricted to the configured bot owner/);
+    assert.doesNotMatch(messages[0].text, /⭐ This is a Premium feature\./);
+    assert.equal(calls.some(call => call.url.includes("refundStarPayment")), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("weekly and monthly subscription commands create correctly priced Telegram Stars invoices", async () => {
+  const kv = new MemoryKV({
+    "user:77": JSON.stringify({ chatId: "77", termsAcceptedAt: new Date().toISOString(), trialStartedAt: "2026-01-01T00:00:00.000Z", trialExpiresAt: "2026-01-08T00:00:00.000Z" })
+  });
+  const env = makeEnv(kv);
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    for (const [updateId, plan, amount] of [[34, "weekly", 400], [35, "monthly", 1250]]) {
+      await sendUpdate(env, {
+        update_id: updateId,
+        message: {
+          chat: { id: 77, type: "private" },
+          from: { id: 77 },
+          text: `/subscribe ${plan}`
+        }
+      });
+      const invoice = calls.filter(call => call.url.includes("/sendInvoice")).at(-1);
+      assert.ok(invoice);
+      assert.equal(invoice.body.currency, "XTR");
+      assert.equal(invoice.body.provider_token, "");
+      assert.equal(invoice.body.prices[0].amount, amount);
+      assert.match(invoice.body.payload, new RegExp(`^tmsstars:${plan}:`));
+      const order = JSON.parse(await kv.get(`stars:order:${invoice.body.payload}`));
+      assert.equal(order.status, "pending");
+      assert.equal(order.stars, amount);
+    }
+    assert.equal(calls.filter(call => call.url.includes("/sendInvoice")).length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("configured owner bypasses premium gating and receives unrestricted owner status", async () => {
+  const env = makeEnv(new MemoryKV());
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 40,
+      message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/backtest status" }
+    });
+    await sendUpdate(env, {
+      update_id: 41,
+      message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/plans" }
+    });
+    await sendUpdate(env, {
+      update_id: 42,
+      message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/myplan" }
+    });
+    await sendUpdate(env, {
+      update_id: 43,
+      message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/subscribe weekly" }
+    });
+    const messages = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    assert.ok(messages.some(text => /No recent backtest job found/.test(text)), "owner passed the premium gate and reached backtest status");
+    assert.ok(messages.some(text => /OWNER ACCESS/.test(text) && /UNRESTRICTED/.test(text)), "owner plan/status shows admin access");
+    assert.ok(messages.some(text => /do not need to subscribe/.test(text)), "owner is told subscription is not required");
+    assert.equal(messages.some(text => /⭐ This is a Premium feature\./.test(text)), false, `Unexpected premium denial: ${JSON.stringify(messages)}`);
+    assert.equal(calls.some(call => call.url.includes("/sendInvoice")), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("ordinary customer must subscribe after the seven-day trial expires", async () => {
+  const expiredUser = { chatId: "9245849037", trialStartedAt: "2026-01-01T00:00:00.000Z", trialExpiresAt: "2026-01-08T00:00:00.000Z" };
+  const env = makeEnv(new MemoryKV({ "user:9245849037": JSON.stringify(expiredUser) }));
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 44,
+      message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/backtest status" }
+    });
+    const messages = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /Premium feature/);
+    assert.equal(messages.some(text => /OWNER ACCESS/.test(text)), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("main owner can manage up to five sub-owners and customers cannot manage them", async () => {
+  const kv = new MemoryKV();
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, { update_id: 80, message: { chat: { id: 6248970819, type: "private" }, from: { id: 6248970819 }, text: "/subowner add 123456789" } });
+    assert.deepEqual(JSON.parse(await kv.get("subowners:v1")), ["123456789"]);
+    await sendUpdate(env, { update_id: 81, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/subowner add 987654321" } });
+    assert.deepEqual(JSON.parse(await kv.get("subowners:v1")), ["123456789"]);
+    const texts = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    assert.ok(texts.some(text => /Sub-owner added: 123456789/.test(text)));
+    assert.ok(texts.some(text => /Only the main owner can manage sub-owners/.test(text)));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("customer gets a seven-day free trial and backtesting stays hidden and blocked", async () => {
+  const kv = new MemoryKV();
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, { update_id: 82, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/start" } });
+    const user = JSON.parse(await kv.get("user:9245849037"));
+    assert.ok(Date.parse(user.trialExpiresAt) - Date.parse(user.trialStartedAt) >= 7 * 86400000 - 1000);
+    await sendUpdate(env, { update_id: 83, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/help" } });
+    await sendUpdate(env, { update_id: 84, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/backtest all" } });
+    await sendUpdate(env, { update_id: 85, message: { chat: { id: 9245849037, type: "private" }, from: { id: 9245849037 }, text: "/subscribe weekly" } });
+    const texts = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    const help = texts.find(text => text.includes("CUSTOMER COMMANDS"));
+    assert.ok(help);
+    assert.equal(help.includes("/backtest"), false);
+    assert.ok(texts.some(text => /Backtesting is an internal tool/.test(text)));
+    assert.ok(texts.some(text => /7-day free trial is active/.test(text)));
+    assert.equal(calls.some(call => call.url.includes("/sendInvoice")), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("sub-owner has privileged access but cannot change the sub-owner list", async () => {
+  const kv = new MemoryKV({ "subowners:v1": JSON.stringify(["123456789"]) });
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, { update_id: 86, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/backtest status" } });
+    await sendUpdate(env, { update_id: 87, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/subowner add 222222222" } });
+    assert.deepEqual(JSON.parse(await kv.get("subowners:v1")), ["123456789"]);
+    const texts = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
+    assert.ok(texts.some(text => /No recent backtest job found/.test(text)));
+    assert.ok(texts.some(text => /Only the main owner can manage sub-owners/.test(text)));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

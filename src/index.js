@@ -599,11 +599,58 @@ async function handleSuccessfulStarsPayment(env, message) {
   ].join("\n"));
 }
 
-async function requirePremium(env, chatId) {
-  const user = await getUser(env, chatId);
-  if (activeSubscription(user)) return true;
-  await reply(env, chatId,
-    "⭐ This is a Premium feature. Use /plans to view subscriptions. Basic prices, news and the economic calendar remain free.");
+function isBotOwner(env, telegramUserId) {
+  return !!env.ADMIN_CHAT_ID && telegramUserId != null && String(telegramUserId) === String(env.ADMIN_CHAT_ID);
+}
+
+async function getSubOwnerIds(env) {
+  const raw = await getKV(env, "subowners:v1");
+  if (!raw) return [];
+  try {
+    const ids = JSON.parse(raw);
+    return Array.isArray(ids) ? [...new Set(ids.map(String).filter(id => /^\d+$/.test(id)))].slice(0, 5) : [];
+  } catch { console.error("Invalid sub-owner list in KV."); return []; }
+}
+
+async function isSubOwner(env, telegramUserId) {
+  if (telegramUserId == null || isBotOwner(env, telegramUserId)) return false;
+  return (await getSubOwnerIds(env)).includes(String(telegramUserId));
+}
+
+async function isPrivilegedUser(env, telegramUserId) {
+  return isBotOwner(env, telegramUserId) || await isSubOwner(env, telegramUserId);
+}
+
+function trialIsActive(user, now = Date.now()) {
+  const expiry = Date.parse(user?.trialExpiresAt || "");
+  return Number.isFinite(expiry) && expiry > now;
+}
+
+async function ensureFreeTrial(env, chatId) {
+  const user = await getUser(env, chatId) || {};
+  if (!user.trialStartedAt) {
+    const started = Date.now();
+    user.trialStartedAt = new Date(started).toISOString();
+    user.trialExpiresAt = new Date(started + 7 * 86400000).toISOString();
+    await saveUser(env, chatId, user);
+  }
+  return user;
+}
+
+function trialStatusText(user) {
+  if (trialIsActive(user)) {
+    const days = Math.max(1, Math.ceil((Date.parse(user.trialExpiresAt) - Date.now()) / 86400000));
+    return ["🎁 TMS FX SENTINEL — FREE TRIAL", "Status: ACTIVE", `Trial ends: ${formatTime(user.trialExpiresAt)}`, `Days remaining: ${days}`, "All customer analysis features are free during your 7-day trial.", "No payment is needed until the trial ends."].join("\n");
+  }
+  if (user?.trialExpiresAt) return "Your 7-day free trial has ended. Use /plans to choose a Premium subscription.";
+  return subscriptionStatusText(user);
+}
+
+async function requirePremium(env, chatId, telegramUserId = chatId) {
+  if (await isPrivilegedUser(env, telegramUserId)) return true;
+  const user = await ensureFreeTrial(env, chatId);
+  if (trialIsActive(user) || activeSubscription(user)) return true;
+  await reply(env, chatId, "🎁 Your 7-day free trial has ended. Use /plans to activate Premium. Basic prices, general news and the economic calendar remain free.");
   return false;
 }
 
@@ -2307,15 +2354,21 @@ async function handleCommand(env, update) {
 
   try {
     if (command === "/plans") {
+      if (isBotOwner(env, message.from?.id)) return reply(env, chatId, "👑 OWNER ACCESS\nAll features enabled. No subscription or payment required.");
+      if (await isSubOwner(env, message.from?.id)) return reply(env, chatId, "🛡️ SUB-OWNER ACCESS\nPrivileged features enabled. No subscription required. Only the main owner can manage sub-owners.");
+      const user = await ensureFreeTrial(env, chatId);
       return reply(env, chatId, [
         "⭐ TMS FX SENTINEL PREMIUM PLANS", "",
+        "🎁 First 7 days: FREE full-feature customer trial",
+        "After the trial:",
         "7 days — 400 Telegram Stars",
         "30 days — 1,250 Telegram Stars",
         "",
-        "Premium: detailed analysis, full market scans, technical BUY/SELL alerts and historical backtesting.",
-        "Free: market prices, general news and economic calendar.",
+        "Premium: detailed analysis, full market scans and technical BUY/SELL alerts.",
+        "Free after trial: market prices, general news and economic calendar.",
         "Purchases are one-time; no automatic renewal.",
-        "Read /terms, send /agree, then /subscribe weekly or /subscribe monthly."
+        trialIsActive(user) ? `Your free trial ends: ${formatTime(user.trialExpiresAt)}` : "Your free trial has ended.",
+        "Read /terms, send /agree, then /subscribe weekly or /subscribe monthly after the trial."
       ].join("\n"));
     }
     if (command === "/terms") return replyLong(env, chatId, subscriptionTerms());
@@ -2327,6 +2380,9 @@ async function handleCommand(env, update) {
       return reply(env, chatId, "✅ Terms accepted. You can now purchase with /subscribe weekly or /subscribe monthly.");
     }
     if (command === "/subscribe") {
+      if (await isPrivilegedUser(env, message.from?.id)) return reply(env, chatId, "👑 Your privileged account has full access. You do not need to subscribe.");
+      const user = await ensureFreeTrial(env, chatId);
+      if (trialIsActive(user)) return reply(env, chatId, `🎁 Your 7-day free trial is active until ${formatTime(user.trialExpiresAt)}. No payment is needed now; you can subscribe after it ends.`);
       const plan = (parts[1] || "").toLowerCase();
       if (!STARS_PLANS[plan]) return reply(env, chatId, "Choose /subscribe weekly (400 Stars) or /subscribe monthly (1,250 Stars).");
       if (message.chat?.type && message.chat.type !== "private") {
@@ -2334,13 +2390,59 @@ async function handleCommand(env, update) {
       }
       return createStarsInvoice(env, chatId, message.from?.id ?? chatId, plan);
     }
-    if (command === "/myplan") return reply(env, chatId, subscriptionStatusText(await getUser(env, chatId)));
+    if (command === "/myplan") {
+      if (isBotOwner(env, message.from?.id)) return reply(env, chatId, "👑 OWNER ACCESS\nStatus: ACTIVE\nPremium features: UNRESTRICTED\nSubscription payment: NOT REQUIRED");
+      if (await isSubOwner(env, message.from?.id)) return reply(env, chatId, "🛡️ SUB-OWNER ACCESS\nStatus: ACTIVE\nPremium/back-office features: ENABLED\nSub-owner management: MAIN OWNER ONLY");
+      return reply(env, chatId, trialStatusText(await ensureFreeTrial(env, chatId)));
+    }
     if (command === "/mytelegramid") {
-      return reply(env, chatId, `Your Telegram user ID: ${message.from?.id ?? "unavailable"}\\nUse this numeric ID as ADMIN_CHAT_ID in the Worker settings.`);
+      const telegramUserId = message.from?.id;
+      const response = [`Your Telegram user ID: ${telegramUserId ?? "unavailable"}`];
+      if (env.ADMIN_CHAT_ID && telegramUserId != null &&
+          String(telegramUserId) === String(env.ADMIN_CHAT_ID)) {
+        response.push("Use this numeric ID as ADMIN_CHAT_ID in the Worker settings.");
+      }
+      return reply(env, chatId, response.join("\n"));
+    }
+    if (command === "/subowners" || command === "/subowner") {
+      if (!isBotOwner(env, message.from?.id) || message.chat?.type !== "private") {
+        return reply(env, chatId, "⛔ Only the main owner can manage sub-owners, in a private chat.");
+      }
+      if (command === "/subowners" || parts.length === 1) {
+        const ids = await getSubOwnerIds(env);
+        return reply(env, chatId, [
+          "🛡️ TMS FX SENTINEL — SUB-OWNERS",
+          `Slots used: ${ids.length}/5`,
+          ids.length ? ids.map((id, i) => `${i + 1}. ${id}`).join("\n") : "No sub-owners added yet.",
+          "",
+          "Add: /subowner add TELEGRAM_ID",
+          "Remove: /subowner remove TELEGRAM_ID",
+          "Only you, the main owner, can change this list."
+        ].join("\n"));
+      }
+      const action = (parts[1] || "").toLowerCase();
+      const targetId = parts[2] || "";
+      if (!["add", "remove"].includes(action) || !/^\d{5,20}$/.test(targetId)) {
+        return reply(env, chatId, "Usage: /subowner add TELEGRAM_ID or /subowner remove TELEGRAM_ID");
+      }
+      if (String(targetId) === String(env.ADMIN_CHAT_ID)) return reply(env, chatId, "That ID is already the main owner.");
+      const ids = await getSubOwnerIds(env);
+      if (action === "add") {
+        if (ids.includes(targetId)) return reply(env, chatId, "That Telegram account is already a sub-owner.");
+        if (ids.length >= 5) return reply(env, chatId, "The sub-owner limit is 5. Remove one before adding another.");
+        ids.push(targetId);
+        await putKV(env, "subowners:v1", JSON.stringify(ids));
+        return reply(env, chatId, `✅ Sub-owner added: ${targetId}\nThey now have privileged access. Only you can manage this list.`);
+      }
+      if (!ids.includes(targetId)) return reply(env, chatId, "That Telegram account is not on the sub-owner list.");
+      await putKV(env, "subowners:v1", JSON.stringify(ids.filter(id => id !== targetId)));
+      return reply(env, chatId, `✅ Sub-owner removed: ${targetId}\nTheir privileged access has been revoked.`);
     }
     if (command === "/refund") {
-      if (!env.ADMIN_CHAT_ID || String(chatId) !== String(env.ADMIN_CHAT_ID)) {
-        return reply(env, chatId, "⛔ This command is restricted to the configured bot owner.");
+      const requesterId = message.from?.id;
+      if (message.chat?.type !== "private" || !env.ADMIN_CHAT_ID ||
+          requesterId == null || String(requesterId) !== String(env.ADMIN_CHAT_ID)) {
+        return reply(env, chatId, "⛔ This command is restricted to the configured bot owner in a private chat.");
       }
       const telegramUserId = parts[1];
       const chargeId = parts[2];
@@ -2365,6 +2467,7 @@ async function handleCommand(env, update) {
       const chargeRaw = chargeId ? await getKV(env, `stars:charge:${chargeId}`) : null;
       await reply(env, env.ADMIN_CHAT_ID, [
         "🆘 TMS FX SENTINEL PAYMENT SUPPORT REQUEST",
+        `Telegram user ID: ${message.from?.id ?? chatId}`,
         `Chat ID: ${chatId}`,
         `Telegram username: @${message.from?.username || "not provided"}`,
         `Latest charge: ${chargeId || "not recorded"}`,
@@ -2376,38 +2479,58 @@ async function handleCommand(env, update) {
       return reply(env, chatId, "✅ Your payment support request has been forwarded to the bot owner.");
     }
     if (command === "/start") {
-      const user = await getUser(env, chatId) || {};
+      const user = await ensureFreeTrial(env, chatId);
       user.chatId = String(chatId);
       user.started = true;
       await saveUser(env, chatId, user);
-      return reply(env, chatId, [
+      const privileged = await isPrivilegedUser(env, message.from?.id);
+      const owner = isBotOwner(env, message.from?.id);
+      const commands = [
         "👋 WELCOME TO TMS FX SENTINEL", "",
+        "🎁 Your first 7 days are FREE — full customer analysis access.",
         "/market — All prices", "/gold — Gold price",
         "/forex — Forex prices", "/news — Gold, FX and BTC news",
         "/calendar — Economic calendar",
-        "/analyze XAUUSD — Analyse instrument",
+        "/analyze XAUUSD — Analyse an instrument",
         "/scan — Scan all eight instruments",
-        "/backtest XAUUSD — Backtest one instrument",
-        "/backtest all — Backtest all instruments",
-        "/backtest status — Check full-backtest progress",
-        "/signals — Strategy status", "/autonotify — News/calendar alerts",
-        "/signalnotify — Automatic BUY/SELL alerts", "/stopsignals — Stop technical alerts",
-        "/stopnotify — Stop news/calendar alerts", "/notifystatus — Alert status",
-        "/history — Archived candle coverage", "/status — Bot status",
-        "/plans — Premium plans", "/terms — Subscription terms", "/agree — Accept terms",
-        "/subscribe weekly|monthly — Buy Premium", "/myplan — Subscription status",
-        "/paysupport — Payment support", "/mytelegramid — Show Telegram ID", "/refund — Owner-only Stars refund", "/help — Commands"
-      ].join("\n"));
+        "/signals — Strategy overview",
+        "/autonotify — News/calendar alerts",
+        "/signalnotify — Automatic BUY/SELL alerts",
+        "/stopsignals — Stop technical alerts",
+        "/stopnotify — Stop news/calendar alerts",
+        "/notifystatus — Alert status", "/status — Bot status",
+        "/plans — Trial and Premium plans", "/myplan — Trial/subscription status",
+        "/paysupport — Payment support", "/mytelegramid — Show Telegram ID",
+        "/help — Customer commands"
+      ];
+      if (privileged) commands.splice(2, 1);
+      if (owner) commands.push(
+        "", "👑 OWNER CONTROLS",
+        "/backtest XAUUSD|all|status — Backtesting",
+        "/history — Archived candle coverage",
+        "/subowners — View sub-owners",
+        "/subowner add ID|remove ID — Manage up to 5 sub-owners",
+        "/refund — Stars refund");
+      else if (privileged) commands.push(
+        "", "🛡️ SUB-OWNER CONTROLS",
+        "/backtest XAUUSD|all|status — Backtesting",
+        "/history — Archived candle coverage");
+      return reply(env, chatId, commands.join("\n"));
     }
     if (command === "/help") {
-      return reply(env, chatId, [
-        "📖 TMS FX SENTINEL COMMANDS", "",
-        "/market", "/gold", "/forex", "/news [XAUUSD|EURUSD|GBPUSD|USDJPY|USDCHF|USDCAD|AUDUSD|NZDUSD|BTCUSD]", "/calendar",
-        "/analyze XAUUSD", "/scan", "/backtest XAUUSD",
-        "/backtest all", "/backtest status", "/signals", "/autonotify", "/signalnotify",
-        "/stopsignals", "/stopnotify", "/notifystatus", "/history", "/status",
-        "/plans", "/terms", "/agree", "/subscribe weekly|monthly", "/myplan", "/paysupport", "/mytelegramid", "/refund <telegram_user_id> <charge_id>"
-      ].join("\n"));
+      const privileged = await isPrivilegedUser(env, message.from?.id);
+      const owner = isBotOwner(env, message.from?.id);
+      const commands = [
+        "📖 TMS FX SENTINEL CUSTOMER COMMANDS", "",
+        "/market", "/gold", "/forex", "/news", "/calendar",
+        "/analyze XAUUSD", "/scan", "/signals", "/autonotify", "/signalnotify",
+        "/stopsignals", "/stopnotify", "/notifystatus", "/status",
+        "/plans", "/myplan", "/paysupport", "/mytelegramid"
+      ];
+      if (privileged) commands.push("/backtest XAUUSD|all|status", "/history");
+      if (owner) commands.push("/subowners", "/subowner add ID|remove ID", "/refund <telegram_user_id> <charge_id>");
+      if (!privileged) commands.push("/terms", "/agree", "/subscribe weekly|monthly");
+      return reply(env, chatId, commands.join("\n"));
     }
     if (command === "/market") return replyLong(env, chatId, await marketMessage(SYMBOLS));
     if (command === "/gold") return reply(env, chatId, await marketMessage(["XAUUSD"]));
@@ -2428,18 +2551,21 @@ async function handleCommand(env, update) {
         ? events.slice(0, 10).map(calendarMessage).join("\n\n──────────\n\n")
         : "No high-impact events available.");
     }
-    if (command === "/history") return replyLong(env, chatId, await historyArchiveStatus(env));
+    if (command === "/history") {
+      if (!(await isPrivilegedUser(env, message.from?.id))) return reply(env, chatId, "⛔ Historical archive diagnostics are restricted to the owner and authorized sub-owners.");
+      return replyLong(env, chatId, await historyArchiveStatus(env));
+    }
     if (command === "/analyze") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       const report = await analyzeMarketReport(argument || "XAUUSD");
       return sendAnalysisReport(env, chatId, report);
     }
     if (command === "/scan") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       return sendFullMarketScan(env, chatId);
     }
     if (command === "/backtest" && argument === "STATUS") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await isPrivilegedUser(env, message.from?.id))) return reply(env, chatId, "⛔ Backtesting is an internal tool, available only to the main owner and authorized sub-owners.");
       const jobId = await getKV(env, `backtest-latest:${chatId}`);
       if (!jobId) return reply(env, chatId, "No recent backtest job found for this chat.");
       const raw = await getKV(env, `backtest-job:${jobId}`);
@@ -2460,7 +2586,7 @@ async function handleCommand(env, update) {
       ].filter(Boolean).join("\n"));
     }
     if (command === "/backtest") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await isPrivilegedUser(env, message.from?.id))) return reply(env, chatId, "⛔ Backtesting is an internal tool, available only to the main owner and authorized sub-owners.");
       if (argument === "ALL") {
         return reply(env, chatId, await enqueueBacktestAll(env, chatId, update.update_id));
       }
@@ -2475,7 +2601,7 @@ async function handleCommand(env, update) {
       return reply(env, chatId, await activateNotifications(env, chatId));
     }
     if (command === "/signalnotify") {
-      if (!(await requirePremium(env, chatId))) return;
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
       const user = await getUser(env, chatId) || {};
       user.chatId = String(chatId); user.technicalSignals = true; user.signalSeen ||= [];
       await saveUser(env, chatId, user);
@@ -2509,8 +2635,9 @@ async function handleCommand(env, update) {
       ].join("\n"));
     }
     if (command === "/signals") {
-      if (!(await requirePremium(env, chatId))) return;
-      return reply(env, chatId, [
+      if (!(await requirePremium(env, chatId, message.from?.id ?? chatId))) return;
+      const privileged = await isPrivilegedUser(env, message.from?.id);
+      const signalLines = [
         "📊 TMS SENTINEL STRATEGY ENGINE", "",
         `Engine version: ${STRATEGY_VERSION}`,
         "Strategy: ICT / SMC-inspired confluence",
@@ -2522,14 +2649,16 @@ async function handleCommand(env, update) {
         `Risk: 20-${CONFIG.maxStopPips} pips | TP1 minimum: ${CONFIG.minTP1Pips} pips`,
         "TP2: nearest confirmed H1 swing beyond TP1",
         "Completed candles only",
-        "Backtest requires a fresh retest on the evaluated candle",
-        "Historical trading costs: Not included",
-        "History is limited to the provider's rolling candle window",
-        "Backtest reports data gaps and avoids patterns across missing candles",
         "Automatic technical alerts: Opt-in with /signalnotify",
         "Status: Experimental",
         "No automated orders are placed."
-      ].join("\n"));
+      ];
+      if (privileged) signalLines.splice(13, 0,
+        "Backtest requires a fresh retest on the evaluated candle",
+        "Historical trading costs: Not included",
+        "History is limited to the provider's rolling candle window",
+        "Backtest reports data gaps and avoids patterns across missing candles");
+      return reply(env, chatId, signalLines.join("\n"));
     }
     if (command === "/status") {
       return reply(env, chatId, [
@@ -2537,7 +2666,7 @@ async function handleCommand(env, update) {
         `Engine: ${STRATEGY_VERSION}`,
         "Market data: Biquote API", "News monitoring: Gold, seven FX pairs and BTCUSD (provider-dependent)",
         "Economic calendar: Available", "Strategy: ICT / SMC-inspired",
-        "Technical analysis: Experimental", "Historical backtesting: Available",
+        "Technical analysis: Experimental", ...(await isPrivilegedUser(env, message.from?.id) ? ["Historical backtesting: Available"] : []),
         "Automatic technical alerts: User opt-in", "Automated orders: DISABLED",
         "Timezone: Nigeria (WAT)"
       ].join("\n"));
