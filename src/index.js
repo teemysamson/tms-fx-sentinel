@@ -2336,11 +2336,19 @@ async function handleCommand(env, update) {
     }
     if (command === "/myplan") return reply(env, chatId, subscriptionStatusText(await getUser(env, chatId)));
     if (command === "/mytelegramid") {
-      return reply(env, chatId, `Your Telegram user ID: ${message.from?.id ?? "unavailable"}\\nUse this numeric ID as ADMIN_CHAT_ID in the Worker settings.`);
+      const telegramUserId = message.from?.id;
+      const response = [`Your Telegram user ID: ${telegramUserId ?? "unavailable"}`];
+      if (env.ADMIN_CHAT_ID && telegramUserId != null &&
+          String(telegramUserId) === String(env.ADMIN_CHAT_ID)) {
+        response.push("Use this numeric ID as ADMIN_CHAT_ID in the Worker settings.");
+      }
+      return reply(env, chatId, response.join("\n"));
     }
     if (command === "/refund") {
-      if (!env.ADMIN_CHAT_ID || String(chatId) !== String(env.ADMIN_CHAT_ID)) {
-        return reply(env, chatId, "⛔ This command is restricted to the configured bot owner.");
+      const requesterId = message.from?.id;
+      if (message.chat?.type !== "private" || !env.ADMIN_CHAT_ID ||
+          requesterId == null || String(requesterId) !== String(env.ADMIN_CHAT_ID)) {
+        return reply(env, chatId, "⛔ This command is restricted to the configured bot owner in a private chat.");
       }
       const telegramUserId = parts[1];
       const chargeId = parts[2];
