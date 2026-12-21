@@ -411,7 +411,7 @@ test("configured owner bypasses premium gating and receives unrestricted owner s
     assert.ok(messages.some(text => /No recent backtest job found/.test(text)), "owner passed the premium gate and reached backtest status");
     assert.ok(messages.some(text => /OWNER ACCESS/.test(text) && /UNRESTRICTED/.test(text)), "owner plan/status shows admin access");
     assert.ok(messages.some(text => /do not need to subscribe/.test(text)), "owner is told subscription is not required");
-    assert.equal(messages.some(text => /Premium feature/.test(text)), false);
+    assert.equal(messages.some(text => /Premium feature/.test(text)), false, `Unexpected premium denial: ${JSON.stringify(messages)}`);
     assert.equal(calls.some(call => call.url.includes("/sendInvoice")), false);
   } finally {
     globalThis.fetch = originalFetch;
