@@ -523,3 +523,25 @@ test("sub-owner has privileged access but cannot change the sub-owner list", asy
     globalThis.fetch = originalFetch;
   }
 });
+
+test("seven-day trial starts on the customer's first command even when they skip /start", async () => {
+  const kv = new MemoryKV();
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).includes("/sendMessage")) return Response.json({ ok: true, result: true });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 90,
+      message: { chat: { id: 555111222, type: "private" }, from: { id: 555111222 }, text: "/help" }
+    });
+    const user = JSON.parse(await kv.get("user:555111222"));
+    assert.ok(Date.parse(user.trialStartedAt));
+    assert.equal(Date.parse(user.trialExpiresAt) - Date.parse(user.trialStartedAt), 7 * 86400000);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
