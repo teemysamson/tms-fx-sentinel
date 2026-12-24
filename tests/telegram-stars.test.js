@@ -487,7 +487,7 @@ test("customer gets a seven-day free trial and backtesting stays hidden and bloc
     const help = texts.find(text => text.includes("CUSTOMER COMMANDS"));
     assert.ok(help);
     assert.equal(help.includes("/backtest"), false);
-    assert.ok(texts.some(text => /Backtesting is an internal tool/.test(text)));
+    assert.ok(texts.some(text => /Backtesting is an owner-only internal tool/.test(text)));
     assert.ok(texts.some(text => /7-day free trial is active/.test(text)));
     assert.equal(calls.some(call => call.url.includes("/sendInvoice")), false);
   } finally {
@@ -506,12 +506,41 @@ test("sub-owner has privileged access but cannot change the sub-owner list", asy
     return Response.json({ ok: true, result: true });
   };
   try {
-    await sendUpdate(env, { update_id: 86, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/backtest status" } });
-    await sendUpdate(env, { update_id: 87, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/subowner add 222222222" } });
+    await sendUpdate(env, { update_id: 86, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/help" } });
+    await sendUpdate(env, { update_id: 87, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/backtest status" } });
+    await sendUpdate(env, { update_id: 88, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/history" } });
+    await sendUpdate(env, { update_id: 89, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/subowner add 222222222" } });
     assert.deepEqual(JSON.parse(await kv.get("subowners:v1")), ["123456789"]);
     const texts = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
-    assert.ok(texts.some(text => /No recent backtest job found/.test(text)));
+    const help = texts.find(text => text.includes("CUSTOMER COMMANDS"));
+    assert.ok(help);
+    assert.equal(help.includes("/backtest"), false);
+    assert.equal(help.includes("/history"), false);
+    assert.ok(texts.some(text => /owner-only internal tool/.test(text)));
+    assert.ok(texts.some(text => /restricted to the main owner/.test(text)));
     assert.ok(texts.some(text => /Only the main owner can manage sub-owners/.test(text)));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("seven-day trial starts on the customer's first command even when they skip /start", async () => {
+  const kv = new MemoryKV();
+  const env = makeEnv(kv);
+  env.ADMIN_CHAT_ID = "6248970819";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).includes("/sendMessage")) return Response.json({ ok: true, result: true });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    await sendUpdate(env, {
+      update_id: 90,
+      message: { chat: { id: 555111222, type: "private" }, from: { id: 555111222 }, text: "/help" }
+    });
+    const user = JSON.parse(await kv.get("user:555111222"));
+    assert.ok(Date.parse(user.trialStartedAt));
+    assert.equal(Date.parse(user.trialExpiresAt) - Date.parse(user.trialStartedAt), 7 * 86400000);
   } finally {
     globalThis.fetch = originalFetch;
   }
