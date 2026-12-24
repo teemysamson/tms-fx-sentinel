@@ -2352,6 +2352,9 @@ async function handleCommand(env, update) {
   const command = parts[0].split("@")[0].toLowerCase();
   const argument = (parts[1] || "").toUpperCase();
 
+  // Start the one-time trial on the customer's first actual bot command, not only /start.
+  if (!(await isPrivilegedUser(env, message.from?.id))) await ensureFreeTrial(env, chatId);
+
   try {
     if (command === "/plans") {
       if (isBotOwner(env, message.from?.id)) return reply(env, chatId, "👑 OWNER ACCESS\nAll features enabled. No subscription or payment required.");
@@ -2479,11 +2482,11 @@ async function handleCommand(env, update) {
       return reply(env, chatId, "✅ Your payment support request has been forwarded to the bot owner.");
     }
     if (command === "/start") {
-      const user = await ensureFreeTrial(env, chatId);
+      const privileged = await isPrivilegedUser(env, message.from?.id);
+      const user = privileged ? (await getUser(env, chatId) || {}) : await ensureFreeTrial(env, chatId);
       user.chatId = String(chatId);
       user.started = true;
       await saveUser(env, chatId, user);
-      const privileged = await isPrivilegedUser(env, message.from?.id);
       const owner = isBotOwner(env, message.from?.id);
       const commands = [
         "👋 WELCOME TO TMS FX SENTINEL", "",
