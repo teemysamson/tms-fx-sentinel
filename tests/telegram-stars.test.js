@@ -487,7 +487,7 @@ test("customer gets a seven-day free trial and backtesting stays hidden and bloc
     const help = texts.find(text => text.includes("CUSTOMER COMMANDS"));
     assert.ok(help);
     assert.equal(help.includes("/backtest"), false);
-    assert.ok(texts.some(text => /Backtesting is an internal tool/.test(text)));
+    assert.ok(texts.some(text => /Backtesting is an owner-only internal tool/.test(text)));
     assert.ok(texts.some(text => /7-day free trial is active/.test(text)));
     assert.equal(calls.some(call => call.url.includes("/sendInvoice")), false);
   } finally {
