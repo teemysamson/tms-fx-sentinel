@@ -506,11 +506,18 @@ test("sub-owner has privileged access but cannot change the sub-owner list", asy
     return Response.json({ ok: true, result: true });
   };
   try {
-    await sendUpdate(env, { update_id: 86, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/backtest status" } });
-    await sendUpdate(env, { update_id: 87, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/subowner add 222222222" } });
+    await sendUpdate(env, { update_id: 86, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/help" } });
+    await sendUpdate(env, { update_id: 87, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/backtest status" } });
+    await sendUpdate(env, { update_id: 88, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/history" } });
+    await sendUpdate(env, { update_id: 89, message: { chat: { id: 123456789, type: "private" }, from: { id: 123456789 }, text: "/subowner add 222222222" } });
     assert.deepEqual(JSON.parse(await kv.get("subowners:v1")), ["123456789"]);
     const texts = calls.filter(call => call.url.includes("/sendMessage")).map(call => call.body.text);
-    assert.ok(texts.some(text => /No recent backtest job found/.test(text)));
+    const help = texts.find(text => text.includes("CUSTOMER COMMANDS"));
+    assert.ok(help);
+    assert.equal(help.includes("/backtest"), false);
+    assert.equal(help.includes("/history"), false);
+    assert.ok(texts.some(text => /owner-only internal tool/.test(text)));
+    assert.ok(texts.some(text => /restricted to the main owner/.test(text)));
     assert.ok(texts.some(text => /Only the main owner can manage sub-owners/.test(text)));
   } finally {
     globalThis.fetch = originalFetch;
