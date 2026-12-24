@@ -2511,10 +2511,6 @@ async function handleCommand(env, update) {
         "/subowners — View sub-owners",
         "/subowner add ID|remove ID — Manage up to 5 sub-owners",
         "/refund — Stars refund");
-      else if (privileged) commands.push(
-        "", "🛡️ SUB-OWNER CONTROLS",
-        "/backtest XAUUSD|all|status — Backtesting",
-        "/history — Archived candle coverage");
       return reply(env, chatId, commands.join("\n"));
     }
     if (command === "/help") {
@@ -2527,7 +2523,7 @@ async function handleCommand(env, update) {
         "/stopsignals", "/stopnotify", "/notifystatus", "/status",
         "/plans", "/myplan", "/paysupport", "/mytelegramid"
       ];
-      if (privileged) commands.push("/backtest XAUUSD|all|status", "/history");
+      if (owner) commands.push("/backtest XAUUSD|all|status", "/history");
       if (owner) commands.push("/subowners", "/subowner add ID|remove ID", "/refund <telegram_user_id> <charge_id>");
       if (!privileged) commands.push("/terms", "/agree", "/subscribe weekly|monthly");
       return reply(env, chatId, commands.join("\n"));
@@ -2552,7 +2548,7 @@ async function handleCommand(env, update) {
         : "No high-impact events available.");
     }
     if (command === "/history") {
-      if (!(await isPrivilegedUser(env, message.from?.id))) return reply(env, chatId, "⛔ Historical archive diagnostics are restricted to the owner and authorized sub-owners.");
+      if (!isBotOwner(env, message.from?.id)) return reply(env, chatId, "⛔ Historical archive diagnostics are restricted to the main owner.");
       return replyLong(env, chatId, await historyArchiveStatus(env));
     }
     if (command === "/analyze") {
@@ -2565,7 +2561,7 @@ async function handleCommand(env, update) {
       return sendFullMarketScan(env, chatId);
     }
     if (command === "/backtest" && argument === "STATUS") {
-      if (!(await isPrivilegedUser(env, message.from?.id))) return reply(env, chatId, "⛔ Backtesting is an internal tool, available only to the main owner and authorized sub-owners.");
+      if (!isBotOwner(env, message.from?.id)) return reply(env, chatId, "⛔ Backtesting is an owner-only internal tool.");
       const jobId = await getKV(env, `backtest-latest:${chatId}`);
       if (!jobId) return reply(env, chatId, "No recent backtest job found for this chat.");
       const raw = await getKV(env, `backtest-job:${jobId}`);
@@ -2586,7 +2582,7 @@ async function handleCommand(env, update) {
       ].filter(Boolean).join("\n"));
     }
     if (command === "/backtest") {
-      if (!(await isPrivilegedUser(env, message.from?.id))) return reply(env, chatId, "⛔ Backtesting is an internal tool, available only to the main owner and authorized sub-owners.");
+      if (!isBotOwner(env, message.from?.id)) return reply(env, chatId, "⛔ Backtesting is an owner-only internal tool.");
       if (argument === "ALL") {
         return reply(env, chatId, await enqueueBacktestAll(env, chatId, update.update_id));
       }
